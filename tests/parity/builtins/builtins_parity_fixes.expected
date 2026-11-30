@@ -1,0 +1,6 @@
+detach_fn: 99
+channel0: 42
+int_plus_ptr: true
+ptr_plus_float: caught
+replace_empty: hello
+repeat_neg: caught
