@@ -762,18 +762,16 @@ void function_release(Function *fn) {
 #include "shared/hash.h"
 #define djb2_hash hml_hash_string
 
-// Rebuild hash table (called when fields are added and hash table needs rehashing)
+// Rebuild hash table with power-of-two capacity (load factor <= 0.7)
 static void object_hash_rebuild(Object *obj) {
-    // Use 2x num_fields as hash table size for good performance
-    int new_capacity = obj->num_fields < 4 ? 8 : obj->num_fields * 2;
+    int new_capacity = 16;
+    while (new_capacity < obj->num_fields * 2 && new_capacity <= INT_MAX / 2) {
+        new_capacity *= 2;
+    }
 
     free(obj->hash_table);
     obj->hash_capacity = new_capacity;
-    obj->hash_table = malloc(sizeof(int) * new_capacity);
-    if (!obj->hash_table) {
-        fprintf(stderr, "Runtime error: Memory allocation failed for hash table\n");
-        exit(1);
-    }
+    obj->hash_table = hml_xmalloc(sizeof(int) * (size_t)new_capacity);
 
     // Initialize all slots to -1 (empty)
     for (int i = 0; i < new_capacity; i++) {
@@ -781,15 +779,22 @@ static void object_hash_rebuild(Object *obj) {
     }
 
     // Rehash all existing fields (using unified field storage)
+    int mask = new_capacity - 1;
     for (int i = 0; i < obj->num_fields; i++) {
         uint32_t hash = djb2_hash(obj->fields[i].name);
-        int slot = hash % new_capacity;
+        int slot = (int)(hash & (uint32_t)mask);
 
         // Linear probing to find empty slot
         while (obj->hash_table[slot] != -1) {
-            slot = (slot + 1) % new_capacity;
+            slot = (slot + 1) & mask;
         }
         obj->hash_table[slot] = i;
+    }
+}
+
+void object_hash_build(Object *obj) {
+    if (obj && obj->num_fields > 0) {
+        object_hash_rebuild(obj);
     }
 }
 
@@ -802,8 +807,9 @@ int object_lookup_field(Object *obj, const char *name) {
     // Fast path: hash table already built. Read-only — safe under
     // concurrent reads.
     if (obj->hash_table && obj->hash_capacity > 0) {
+        int mask = obj->hash_capacity - 1;
         uint32_t hash = djb2_hash(name);
-        int slot = hash % obj->hash_capacity;
+        int slot = (int)(hash & (uint32_t)mask);
         int start_slot = slot;
 
         // Linear probing (using unified field storage)
@@ -812,7 +818,7 @@ int object_lookup_field(Object *obj, const char *name) {
             if (strcmp(obj->fields[idx].name, name) == 0) {
                 return idx;  // Found
             }
-            slot = (slot + 1) % obj->hash_capacity;
+            slot = (slot + 1) & mask;
             if (slot == start_slot) {
                 break;  // Full circle, not found
             }
@@ -848,7 +854,8 @@ int object_lookup_field_with_hash(Object *obj, const char *name, uint32_t hash) 
     // Fast path: hash table already built. Read-only — safe under
     // concurrent reads.
     if (obj->hash_table && obj->hash_capacity > 0) {
-        int slot = hash % obj->hash_capacity;
+        int mask = obj->hash_capacity - 1;
+        int slot = (int)(hash & (uint32_t)mask);
         int start_slot = slot;
 
         // Linear probing (using unified field storage)
@@ -857,7 +864,7 @@ int object_lookup_field_with_hash(Object *obj, const char *name, uint32_t hash) 
             if (strcmp(obj->fields[idx].name, name) == 0) {
                 return idx;  // Found
             }
-            slot = (slot + 1) % obj->hash_capacity;
+            slot = (slot + 1) & mask;
             if (slot == start_slot) {
                 break;  // Full circle, not found
             }
@@ -904,13 +911,14 @@ int object_hash_insert(Object *obj, const char *name, int field_index) {
         return field_index;
     }
 
-    // Insert into existing hash table
+    // Insert into existing hash table (power-of-two bitmask probing)
+    int mask = obj->hash_capacity - 1;
     uint32_t hash = djb2_hash(name);
-    int slot = hash % obj->hash_capacity;
+    int slot = (int)(hash & (uint32_t)mask);
 
     // Linear probing to find empty slot
     while (obj->hash_table[slot] != -1) {
-        slot = (slot + 1) % obj->hash_capacity;
+        slot = (slot + 1) & mask;
     }
     obj->hash_table[slot] = field_index;
 
