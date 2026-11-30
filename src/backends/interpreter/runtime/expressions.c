@@ -629,12 +629,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return value;
                 }
 
-                // Add new field - invalidate hash table (will fall back to linear search)
-                if (obj->hash_table) {
-                    free(obj->hash_table);
-                    obj->hash_table = NULL;
-                    obj->hash_capacity = 0;
-                }
+                // Add new field and maintain hash table in amortized O(1)
                 int new_num_fields = obj->num_fields + 1;
                 // Grow field array (handles pooled objects safely)
                 FieldEntry *new_fields = object_grow_fields(obj, new_num_fields);
@@ -644,10 +639,12 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     runtime_error(ctx, "Failed to expand object fields");
                     return val_null();
                 }
+                int new_idx = obj->num_fields;
                 obj->num_fields = new_num_fields;
-                obj->fields[obj->num_fields - 1].name = hml_xstrdup(key);
-                obj->fields[obj->num_fields - 1].value = value;
+                obj->fields[new_idx].name = hml_xstrdup(key);
+                obj->fields[new_idx].value = value;
                 VALUE_RETAIN(value);
+                object_hash_insert(obj, key, new_idx);
                 VALUE_RELEASE(object);
                 VALUE_RELEASE(index_val);
                 return value;
@@ -668,11 +665,6 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         return value;
                     }
 
-                    if (obj->hash_table) {
-                        free(obj->hash_table);
-                        obj->hash_table = NULL;
-                        obj->hash_capacity = 0;
-                    }
                     int new_num_fields = obj->num_fields + 1;
                     FieldEntry *new_fields = object_grow_fields(obj, new_num_fields);
                     if (!new_fields) {
@@ -681,10 +673,12 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         runtime_error(ctx, "Failed to expand object fields");
                         return val_null();
                     }
+                    int new_idx = obj->num_fields;
                     obj->num_fields = new_num_fields;
-                    obj->fields[obj->num_fields - 1].name = hml_xstrdup(key_buf);
-                    obj->fields[obj->num_fields - 1].value = value;
+                    obj->fields[new_idx].name = hml_xstrdup(key_buf);
+                    obj->fields[new_idx].value = value;
                     VALUE_RETAIN(value);
+                    object_hash_insert(obj, key_buf, new_idx);
                     VALUE_RELEASE(object);
                     VALUE_RELEASE(index_val);
                     return value;

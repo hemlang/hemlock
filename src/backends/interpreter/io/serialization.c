@@ -739,9 +739,12 @@ Value json_parse_object(JSONParser *p, ExecutionContext *ctx) {
     obj->type_name = NULL;
     obj->ref_count = 1;  // Start with 1 - caller owns the first reference
     atomic_store(&obj->freed, 0);  // Not freed
-    obj->hash_table = NULL;  // No hash table - use linear search fallback
+    obj->hash_table = NULL;
     obj->hash_capacity = 0;
     obj->is_pooled = 0;  // Heap-allocated, not from the object pool
+    if (num_fields > 8) {
+        object_hash_build(obj);
+    }
     return val_object(obj);
 }
 
