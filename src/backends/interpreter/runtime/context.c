@@ -1,6 +1,8 @@
 #include "hemlock_alloc.h"
 #include "internal.h"
 #include "hemlock_compat.h"
+#include <limits.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // ========== CURRENT SOURCE FILE TRACKING ==========
@@ -635,18 +637,32 @@ int sandbox_path_allowed(ExecutionContext *ctx, const char *path, int is_write) 
 
     // If sandbox_root is set, validate path is within it
     if (ctx->sandbox_root) {
+#ifdef PATH_MAX
+        char resolved_path[PATH_MAX];
+        char resolved_root[PATH_MAX];
+#else
         char resolved_path[HML_SANDBOX_ROOT_MAX_PATH];
         char resolved_root[HML_SANDBOX_ROOT_MAX_PATH];
+#endif
 
         // Resolve both paths to absolute form
         if (!realpath(path, resolved_path)) {
+#ifndef _WIN32
+            // Reject dangling symlinks: realpath() fails with ENOENT on a
+            // dangling symlink, so falling back to the parent directory would
+            // allow creating/writing files outside the sandbox root.
+            struct stat lst;
+            if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+                return 0;
+            }
+#endif
             // Path doesn't exist yet - try resolving parent directory
             char *path_copy = hml_xstrdup(path);
             char *parent = path_copy;
             char *last_slash = strrchr(path_copy, '/');
             if (last_slash) {
                 *last_slash = '\0';
-                if (!realpath(parent, resolved_path)) {
+                if (!realpath(parent[0] ? parent : "/", resolved_path)) {
                     free(path_copy);
                     return 0;  // Parent doesn't exist
                 }

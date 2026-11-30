@@ -545,6 +545,9 @@ static void hml_parse_headers_into_resp(hml_http_response_t *resp, HmlValue head
 
 // HTTP GET
 HmlValue hml_lws_http_get(HmlValue url_val) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("HTTP requests");
+    }
     hml_lws_init_logging();
     if (url_val.type != HML_VAL_STRING || !url_val.as.as_string) {
         hml_runtime_error("__lws_http_get() expects string URL");
@@ -637,6 +640,9 @@ HmlValue hml_lws_http_get(HmlValue url_val) {
 
 // HTTP GET with custom headers
 HmlValue hml_lws_http_get_with_headers(HmlValue url_val, HmlValue headers_val) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("HTTP requests");
+    }
     hml_lws_init_logging();
     if (url_val.type != HML_VAL_STRING || !url_val.as.as_string) {
         hml_runtime_error("__lws_http_get() expects string URL");
@@ -742,6 +748,9 @@ static HmlValue hml_lws_http_perform(const char *method,
                                       HmlValue headers_val,
                                       int timeout_iterations,
                                       int force_body) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("HTTP requests");
+    }
     char host[256], path[512];
     int port, ssl;
 
@@ -916,6 +925,9 @@ static int hml_extract_timeout_ms(HmlValue timeout_val) {
 
 // HTTP GET with configurable timeout
 HmlValue hml_lws_http_get_timeout(HmlValue url_val, HmlValue timeout_val) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("HTTP requests");
+    }
     hml_lws_init_logging();
     if (url_val.type != HML_VAL_STRING) {
         hml_runtime_error("__lws_http_get_timeout() expects string URL");
@@ -1443,6 +1455,9 @@ static void* hml_http_stream_service_thread(void *arg) {
 HmlValue hml_lws_http_stream_start(HmlValue method_val, HmlValue url_val,
                                     HmlValue body_val, HmlValue content_type_val,
                                     HmlValue timeout_val) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("HTTP streaming requests");
+    }
     if (method_val.type != HML_VAL_STRING || url_val.type != HML_VAL_STRING) {
         hml_runtime_error("__lws_http_stream_start() expects string method and URL");
     }
@@ -2160,6 +2175,9 @@ static int hml_parse_ws_url(const char *url, char *host, int *port, char *path, 
 
 // __lws_ws_connect(url: string): ptr
 HmlValue hml_lws_ws_connect(HmlValue url_val) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("WebSocket connections");
+    }
     hml_lws_init_logging();
     if (url_val.type != HML_VAL_STRING) {
         hml_runtime_error("__lws_ws_connect() expects string URL");
@@ -2466,6 +2484,9 @@ HmlValue hml_lws_ws_is_closed(HmlValue conn_val) {
 
 // __lws_ws_server_create(host: string, port: i32): ptr
 HmlValue hml_lws_ws_server_create(HmlValue host_val, HmlValue port_val) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("WebSocket server creation");
+    }
     hml_lws_init_logging();
     if (host_val.type != HML_VAL_STRING) {
         hml_runtime_error("__lws_ws_server_create() expects string host");

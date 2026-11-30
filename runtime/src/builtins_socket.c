@@ -668,6 +668,11 @@ HmlValue hml_socket_get_nonblocking(HmlValue socket_val) {
 
 // Resolve a hostname to IP address string
 HmlValue hml_dns_resolve(HmlValue hostname_val) {
+    // SANDBOX: Block DNS resolution when network access is restricted
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_NETWORK)) {
+        hml_sandbox_error("DNS resolution");
+    }
+
     if (hostname_val.type != HML_VAL_STRING) {
         hml_runtime_error("dns_resolve() requires a string hostname");
     }

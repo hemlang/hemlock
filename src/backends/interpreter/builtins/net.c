@@ -727,6 +727,12 @@ static Value socket_method_recvfrom(SocketHandle *sock, Value *args, int num_arg
 
 // dns_resolve(hostname: string) -> string (IP address)
 Value builtin_dns_resolve(Value *args, int num_args, ExecutionContext *ctx) {
+    // SANDBOX: Block DNS resolution when network access is restricted
+    if (sandbox_is_restricted(ctx, HML_SANDBOX_RESTRICT_NETWORK)) {
+        sandbox_error(ctx, "DNS resolution");
+        return val_null();
+    }
+
     hml_platform_init();  // WSAStartup on Windows; no-op elsewhere
     if (num_args != 1) {
         return throw_runtime_error(ctx, "dns_resolve() expects 1 argument (hostname)");

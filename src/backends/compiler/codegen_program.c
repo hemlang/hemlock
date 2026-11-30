@@ -1287,7 +1287,9 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
     // Initialize sandbox if enabled
     if (ctx->sandbox_flags != 0) {
         if (ctx->sandbox_root) {
-            codegen_writeln(ctx, "hml_sandbox_init(%d, \"%s\");", ctx->sandbox_flags, ctx->sandbox_root);
+            char *esc_root = codegen_escape_string(ctx->sandbox_root);
+            codegen_writeln(ctx, "hml_sandbox_init(%d, \"%s\");", ctx->sandbox_flags, esc_root ? esc_root : "");
+            free(esc_root);
         } else {
             codegen_writeln(ctx, "hml_sandbox_init(%d, NULL);", ctx->sandbox_flags);
         }
