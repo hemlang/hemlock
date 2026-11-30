@@ -912,11 +912,13 @@ static int compile_c(const Options *opts, const char *c_file) {
                 printf("Note: Runtime FFI (ffi_open/ffi_bind) disabled in static builds\n");
             }
 #if defined(_WIN32)
-            // Windows: the default link is already fully static (see below)
+            // Windows: the default link is already fully static (see below).
+            // Wrap the entire command in outer quotes so cmd.exe /c strips the
+            // outer pair instead of stripping the leading quote on q_cc.
             q_out = shell_quote(opts->output_file);
             char *q_runtime_path_s = shell_quote(runtime_path);
             n = (q_out && q_runtime_path_s) ? snprintf(cmd, sizeof(cmd),
-                "%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s",
+                "\"%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s\"",
                 q_cc, opt_flag, q_out, q_c,
                 q_inc, q_runtime_path_s, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag,
                 websockets_flag)
@@ -969,10 +971,10 @@ static int compile_c(const Options *opts, const char *c_file) {
             // ECDSA is stubbed in the Windows runtime; -static keeps
             // winpthreads/libgcc out of the DLL dependencies. The second -I
             // covers the development layout where hemlock_platform.h lives in
-            // <repo>/include.
+            // <repo>/include. Wrap in outer quotes for cmd.exe /c.
             char *q_runtime_path = shell_quote(runtime_path);
             n = (q_out && q_runtime_path) ? snprintf(cmd, sizeof(cmd),
-                "%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s",
+                "\"%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s\"",
                 q_cc, opt_flag, q_out, q_c,
                 q_inc, q_runtime_path, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag,
                 websockets_flag)
