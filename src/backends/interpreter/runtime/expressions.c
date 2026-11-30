@@ -514,26 +514,30 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 String *str = object.as.as_string;
 
                 // Compute character length if not cached
-                if (str->char_length < 0) {
-                    str->char_length = utf8_count_codepoints(str->data, str->length);
+                int char_len = atomic_load_explicit(&str->char_length, memory_order_relaxed);
+                if (char_len < 0) {
+                    char_len = utf8_count_codepoints(str->data, str->length);
+                    atomic_store_explicit(&str->char_length, char_len, memory_order_relaxed);
                 }
 
                 // Check bounds using character count (not byte count)
-                if (index < 0 || index >= str->char_length) {
+                if (index < 0 || index >= char_len) {
                     // runtime_error does not unwind - return before the OOB read
-                    runtime_error(ctx, "String index %d out of bounds (length=%d)", index, str->char_length);
+                    runtime_error(ctx, "String index %d out of bounds (length=%d)", index, char_len);
                     VALUE_RELEASE(object);
                     VALUE_RELEASE(index_val);
                     return val_null();
                 }
 
-                // Find byte offset of the i-th codepoint
-                int byte_pos = utf8_byte_offset(str->data, str->length, index);
-
-                // Decode the codepoint at that position
-                uint32_t codepoint = utf8_decode_at(str->data, byte_pos);
-
-                result = val_rune(codepoint);  // New value, safe to release object
+                // O(1) fast path for pure-ASCII strings
+                if (char_len == str->length) {
+                    result = val_rune((uint32_t)(unsigned char)str->data[index]);
+                } else {
+                    // Find byte offset of the i-th codepoint
+                    int byte_pos = utf8_byte_offset(str->data, str->length, index);
+                    uint32_t codepoint = utf8_decode_at(str->data, byte_pos);
+                    result = val_rune(codepoint);
+                }
             } else if (object.type == VAL_BUFFER) {
                 Buffer *buf = object.as.as_buffer;
 
