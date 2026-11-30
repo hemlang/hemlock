@@ -123,7 +123,7 @@ typedef struct HmlValue {
 struct HmlString {
     char *data;              // Points to inline_data (SSO) or heap allocation
     int length;              // Byte length
-    int char_length;         // Codepoint length (-1 if uncalculated)
+    _Atomic int char_length; // Codepoint length (-1 if uncalculated; atomic for concurrent reads)
     int capacity;            // For heap: allocated size; for SSO: HML_SSO_THRESHOLD+1
     _Atomic int ref_count;
     int is_sso;              // 1 if using inline storage, 0 if heap allocated

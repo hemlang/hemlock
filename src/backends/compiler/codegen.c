@@ -2008,6 +2008,9 @@ void codegen_emit_defer_prologue(CodegenContext *ctx, Stmt *body) {
     if (!codegen_body_has_defer(body)) return;
     ctx->has_defers = 1;
     ctx->defer_unwind_active = 1;
+    // The defer prologue emits a setjmp(); mark function_has_try so unboxed
+    // locals modified after setjmp are volatile-qualified (C11 7.13.2.1p3).
+    ctx->function_has_try = 1;
     codegen_writeln(ctx, "void *_defer_frame = hml_defer_frame_begin();");
     codegen_writeln(ctx, "{");
     codegen_indent_inc(ctx);

@@ -35,12 +35,14 @@ HmlValue hml_string_byte_length(HmlValue str) {
     return hml_val_i32(str.as.as_string->length);
 }
 
-// Compute (and cache) the codepoint length of a string
+// Compute (and cache) the codepoint length of a string (atomic for concurrent reads)
 static int hml_string_codepoint_length(HmlString *s) {
-    if (s->char_length < 0) {
-        s->char_length = hml_utf8_count_codepoints(s->data, s->length);
+    int len = atomic_load_explicit(&s->char_length, memory_order_relaxed);
+    if (len < 0) {
+        len = hml_utf8_count_codepoints(s->data, s->length);
+        atomic_store_explicit(&s->char_length, len, memory_order_relaxed);
     }
-    return s->char_length;
+    return len;
 }
 
 HmlValue hml_string_char_at(HmlValue str, HmlValue index) {

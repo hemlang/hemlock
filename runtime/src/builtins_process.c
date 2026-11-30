@@ -1529,18 +1529,24 @@ HmlValue hml_signal(HmlValue signum, HmlValue handler) {
 
     // Get previous handler for return
     HmlValue prev = g_signal_handlers[sig];
+    HmlValue old_slot = g_signal_handlers[sig];
     hml_retain(&prev);
 
-    // Release old handler and store new one
-    hml_release(&g_signal_handlers[sig]);
-    g_signal_handlers[sig] = handler;
-    hml_retain(&g_signal_handlers[sig]);
+    if (handler.type != HML_VAL_NULL) {
+        // Retain and publish new handler BEFORE installing OS disposition so an
+        // arriving signal never observes a released handler.
+        hml_retain(&handler);
+        g_signal_handlers[sig] = handler;
+    }
 
     // Install or reset C signal handler
 #ifdef _WIN32
-    // Windows has no sigaction; the C runtime's signal() covers the
-    // small set of signals it supports (SIGINT, SIGTERM, SIGABRT, ...)
     if (signal(sig, handler.type != HML_VAL_NULL ? hml_c_signal_handler : SIG_DFL) == SIG_ERR) {
+        if (handler.type != HML_VAL_NULL) {
+            g_signal_handlers[sig] = old_slot;
+            hml_release(&handler);
+        }
+        hml_release(&prev);
         hml_runtime_error("signal() failed to %s handler for signal %d: %s",
                           handler.type != HML_VAL_NULL ? "install" : "reset", sig, strerror(errno));
     }
@@ -1551,6 +1557,9 @@ HmlValue hml_signal(HmlValue signum, HmlValue handler) {
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = SA_RESTART;
         if (sigaction(sig, &sa, NULL) != 0) {
+            g_signal_handlers[sig] = old_slot;
+            hml_release(&handler);
+            hml_release(&prev);
             hml_runtime_error("signal() failed for signal %d: %s", sig, strerror(errno));
         }
     } else {
@@ -1558,10 +1567,16 @@ HmlValue hml_signal(HmlValue signum, HmlValue handler) {
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = 0;
         if (sigaction(sig, &sa, NULL) != 0) {
+            hml_release(&prev);
             hml_runtime_error("signal() failed to reset signal %d: %s", sig, strerror(errno));
         }
+        g_signal_handlers[sig] = hml_val_null();
     }
 #endif
+
+    // Release the previous table reference only after sigaction() has switched
+    // the OS handler away from it.
+    hml_release(&old_slot);
 
     return prev;
 }
