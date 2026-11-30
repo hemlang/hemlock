@@ -1282,17 +1282,20 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             codegen_indent_dec(ctx);
             codegen_writeln(ctx, "}");
 
-            // Index counter
+            // Index counter + cached iterable type + running UTF-8 byte cursor
             char *idx_var = codegen_temp(ctx);
+            char *kind_var = codegen_temp(ctx);
+            char *str_pos_var = codegen_temp(ctx);
             codegen_writeln(ctx, "int32_t %s = 0;", idx_var);
+            codegen_writeln(ctx, "const HmlValueType %s = %s.type;", kind_var, iter_val);
+            codegen_writeln(ctx, "int32_t %s = 0;", str_pos_var);
 
-            // The element count is re-evaluated every iteration so mutation
-            // of the iterable during the loop is observed (the interpreter
-            // checks the live length each pass). Cheap: array/object lengths
-            // are field reads and strings cache their codepoint count.
+            // Re-evaluate live length each pass (observes mutations during loop)
+            // via inline field reads for arrays/objects instead of out-of-line hml_iter_length().
             codegen_emit_loop_pragmas(ctx, stmt->as.for_in.annotations,
                                       stmt->as.for_in.annotation_count);
-            codegen_writeln(ctx, "while (%s < hml_iter_length(%s)) {", idx_var, iter_val);
+            codegen_writeln(ctx, "while (%s < (%s == HML_VAL_ARRAY ? %s.as.as_array->length : (%s == HML_VAL_OBJECT ? %s.as.as_object->num_fields : hml_iter_length(%s)))) {",
+                          idx_var, kind_var, iter_val, kind_var, iter_val, iter_val);
             codegen_indent_inc(ctx);
 
             // Create key and value variables based on iterable type
@@ -1341,37 +1344,35 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_loop_label_set_continue_base(ctx);
             }
 
-            // Handle object iteration
-            codegen_writeln(ctx, "if (%s.type == HML_VAL_OBJECT) {", iter_val);
+            // Fast path: array iteration first (most common) using inline hml_array_get_i32_fast
+            codegen_writeln(ctx, "if (%s == HML_VAL_ARRAY) {", kind_var);
             codegen_indent_inc(ctx);
+            if (stmt->as.for_in.key_var) {
+                codegen_writeln(ctx, "%s = hml_val_i32(%s);", safe_key_var, idx_var);
+            }
+            codegen_writeln(ctx, "%s = hml_array_get_i32_fast(%s.as.as_array, %s);",
+                          safe_value_var, iter_val, idx_var);
+            codegen_indent_dec(ctx);
+            codegen_writeln(ctx, "} else if (%s == HML_VAL_STRING) {", kind_var);
+            codegen_indent_inc(ctx);
+            // O(1)-per-step UTF-8 cursor iteration (handles both ASCII and multibyte UTF-8 in O(N))
+            if (stmt->as.for_in.key_var) {
+                codegen_writeln(ctx, "%s = hml_val_i32(%s);", safe_key_var, idx_var);
+            }
+            codegen_writeln(ctx, "%s = hml_string_next_rune(%s.as.as_string, &%s);",
+                          safe_value_var, iter_val, str_pos_var);
+            codegen_indent_dec(ctx);
+            codegen_writeln(ctx, "} else {");
+            codegen_indent_inc(ctx);
+            // Object iteration
             if (stmt->as.for_in.key_var) {
                 codegen_writeln(ctx, "%s = hml_object_key_at(%s, %s);", safe_key_var, iter_val, idx_var);
             }
             codegen_writeln(ctx, "%s = hml_object_value_at(%s, %s);", safe_value_var, iter_val, idx_var);
             codegen_indent_dec(ctx);
-            codegen_writeln(ctx, "} else if (%s.type == HML_VAL_STRING) {", iter_val);
-            codegen_indent_inc(ctx);
-            // Handle string iteration - use UTF-8 aware rune extraction
-            if (stmt->as.for_in.key_var) {
-                codegen_writeln(ctx, "%s = hml_val_i32(%s);", safe_key_var, idx_var);
-            }
-            char *idx_val_str = codegen_temp(ctx);
-            codegen_writeln(ctx, "HmlValue %s = hml_val_i32(%s);", idx_val_str, idx_var);
-            codegen_writeln(ctx, "%s = hml_string_rune_at(%s, %s);", safe_value_var, iter_val, idx_val_str);
-            codegen_writeln(ctx, "hml_release(&%s);", idx_val_str);
-            codegen_indent_dec(ctx);
-            codegen_writeln(ctx, "} else {");
-            codegen_indent_inc(ctx);
-            // Handle array iteration
-            if (stmt->as.for_in.key_var) {
-                codegen_writeln(ctx, "%s = hml_val_i32(%s);", safe_key_var, idx_var);
-            }
-            char *idx_val = codegen_temp(ctx);
-            codegen_writeln(ctx, "HmlValue %s = hml_val_i32(%s);", idx_val, idx_var);
-            codegen_writeln(ctx, "%s = hml_array_get(%s, %s);", safe_value_var, iter_val, idx_val);
-            codegen_writeln(ctx, "hml_release(&%s);", idx_val);
-            codegen_indent_dec(ctx);
             codegen_writeln(ctx, "}");
+            free(kind_var);
+            free(str_pos_var);
 
             // Keep the shared environment current for captured loop variables
             if (stmt->as.for_in.key_var) {
@@ -1387,11 +1388,11 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             // Continue label - continue jumps here to release variables and increment
             codegen_writeln(ctx, "%s:;", continue_label);
 
-            // Release loop variables
+            // Release loop variables (skip out-of-line call for primitives like i32/rune)
             if (stmt->as.for_in.key_var) {
-                codegen_writeln(ctx, "hml_release(&%s);", safe_key_var);
+                codegen_writeln(ctx, "hml_release_if_needed(&%s);", safe_key_var);
             }
-            codegen_writeln(ctx, "hml_release(&%s);", safe_value_var);
+            codegen_writeln(ctx, "hml_release_if_needed(&%s);", safe_value_var);
 
             // Free sanitized names
             if (safe_key_var) free(safe_key_var);

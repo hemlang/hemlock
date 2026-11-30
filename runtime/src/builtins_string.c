@@ -862,6 +862,18 @@ HmlValue hml_string_rune_at(HmlValue str, HmlValue index) {
     return hml_val_rune(hml_utf8_decode_at(s->data, byte_pos));
 }
 
+// Decode the rune at *byte_pos and advance *byte_pos to the next codepoint in O(1).
+// Used by compiled for-in loops over strings (O(N) for both ASCII and multibyte UTF-8).
+HmlValue hml_string_next_rune(HmlString *s, int32_t *byte_pos) {
+    if (!s || !byte_pos || *byte_pos < 0 || *byte_pos >= s->length) {
+        return hml_val_null();
+    }
+    int pos = *byte_pos;
+    uint32_t cp = hml_utf8_decode_at(s->data, pos);
+    *byte_pos = hml_utf8_next_start(s->data, s->length, pos);
+    return hml_val_rune(cp);
+}
+
 // Convert string to array of runes (codepoints)
 HmlValue hml_string_chars(HmlValue str) {
     if (str.type != HML_VAL_STRING || !str.as.as_string) {
