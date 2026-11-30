@@ -92,37 +92,27 @@ HmlValue hml_validate_object_type(HmlValue obj, const char *type_name) {
         for (int j = 0; j < o->num_fields; j++) {
             if (strcmp(o->fields[j].name, field->name) == 0) {
                 found = 1;
-                // Type check if field has a specific type
-                if (field->type_kind >= 0) {
+                // Type check / convert if field has a specific type
+                if (field->type_kind >= 0 && field->type_kind != HML_VAL_NULL) {
                     HmlValue val = o->fields[j].value;
-                    int type_ok = 0;
-
-                    switch (field->type_kind) {
-                        case HML_VAL_I8: case HML_VAL_I16: case HML_VAL_I32: case HML_VAL_I64:
-                        case HML_VAL_U8: case HML_VAL_U16: case HML_VAL_U32: case HML_VAL_U64:
-                            type_ok = (val.type >= HML_VAL_I8 && val.type <= HML_VAL_U64);
-                            break;
-                        case HML_VAL_F32: case HML_VAL_F64:
-                            type_ok = (val.type == HML_VAL_F32 || val.type == HML_VAL_F64);
-                            break;
-                        case HML_VAL_BOOL:
-                            type_ok = (val.type == HML_VAL_BOOL);
-                            break;
-                        case HML_VAL_STRING:
-                            type_ok = (val.type == HML_VAL_STRING);
-                            break;
-                        default:
-                            type_ok = 1;  // Accept any type
-                            break;
-                    }
-
-                    if (!type_ok) {
-                        // Coerce to the field's annotated type. This matches the
-                        // interpreter, which applies type-annotation coercion to
-                        // fields and throws a catchable conversion error (e.g.
-                        // "Cannot convert string to i32 via type annotation...")
-                        // rather than a generic "wrong type" message.
-                        o->fields[j].value = hml_convert_to_type(val, field->type_kind);
+                    if (val.type != (HmlValueType)field->type_kind) {
+                        if (field->is_optional && val.type == HML_VAL_NULL) {
+                            // Optional fields accept null
+                        } else if ((field->type_kind >= HML_VAL_I8 && field->type_kind <= HML_VAL_F64) ||
+                                   field->type_kind == HML_VAL_BOOL ||
+                                   field->type_kind == HML_VAL_RUNE ||
+                                   field->type_kind == HML_VAL_STRING) {
+                            // Coerce to the field's annotated type with range checking
+                            // (matches interpreter convert_to_type()).
+                            HmlValue converted = hml_convert_to_type(val, (HmlValueType)field->type_kind);
+                            hml_release(&o->fields[j].value);
+                            o->fields[j].value = converted;
+                        } else {
+                            hml_runtime_error("Field '%s' of type '%s' expects %s, got %s",
+                                              field->name, type_name,
+                                              hml_type_name((HmlValueType)field->type_kind),
+                                              hml_type_name(val.type));
+                        }
                     }
                 }
                 break;

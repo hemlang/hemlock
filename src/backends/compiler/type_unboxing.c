@@ -264,7 +264,121 @@ int is_simple_increment(Expr *expr, const char *var_name) {
     return 0;
 }
 
-// Check if a condition is a simple comparison on the variable
+// Helper: check if a statement (or any nested statement/expression) might mutate `var_name`.
+static int expr_mutates_var(Expr *expr, const char *var_name);
+static int stmt_mutates_var(Stmt *stmt, const char *var_name) {
+    if (!stmt || !var_name) return 0;
+    switch (stmt->type) {
+        case STMT_EXPR:
+            return expr_mutates_var(stmt->as.expr, var_name);
+        case STMT_LET:
+            return expr_mutates_var(stmt->as.let.value, var_name);
+        case STMT_CONST:
+            return expr_mutates_var(stmt->as.const_stmt.value, var_name);
+        case STMT_RETURN:
+            return expr_mutates_var(stmt->as.return_stmt.value, var_name);
+        case STMT_THROW:
+            return expr_mutates_var(stmt->as.throw_stmt.value, var_name);
+        case STMT_DEFER:
+            return expr_mutates_var(stmt->as.defer_stmt.call, var_name);
+        case STMT_BLOCK:
+            for (int i = 0; i < stmt->as.block.count; i++) {
+                if (stmt_mutates_var(stmt->as.block.statements[i], var_name)) return 1;
+            }
+            return 0;
+        case STMT_IF:
+            return expr_mutates_var(stmt->as.if_stmt.condition, var_name) ||
+                   stmt_mutates_var(stmt->as.if_stmt.then_branch, var_name) ||
+                   stmt_mutates_var(stmt->as.if_stmt.else_branch, var_name);
+        case STMT_WHILE:
+            return expr_mutates_var(stmt->as.while_stmt.condition, var_name) ||
+                   stmt_mutates_var(stmt->as.while_stmt.body, var_name);
+        case STMT_FOR:
+            return stmt_mutates_var(stmt->as.for_loop.initializer, var_name) ||
+                   expr_mutates_var(stmt->as.for_loop.condition, var_name) ||
+                   expr_mutates_var(stmt->as.for_loop.increment, var_name) ||
+                   stmt_mutates_var(stmt->as.for_loop.body, var_name);
+        case STMT_FOR_IN:
+            return expr_mutates_var(stmt->as.for_in.iterable, var_name) ||
+                   stmt_mutates_var(stmt->as.for_in.body, var_name);
+        case STMT_TRY:
+            return stmt_mutates_var(stmt->as.try_stmt.try_block, var_name) ||
+                   stmt_mutates_var(stmt->as.try_stmt.catch_block, var_name) ||
+                   stmt_mutates_var(stmt->as.try_stmt.finally_block, var_name);
+        case STMT_SWITCH:
+            if (expr_mutates_var(stmt->as.switch_stmt.expr, var_name)) return 1;
+            for (int i = 0; i < stmt->as.switch_stmt.num_cases; i++) {
+                if (stmt_mutates_var(stmt->as.switch_stmt.case_bodies[i], var_name)) return 1;
+            }
+            return 0;
+        default:
+            return 0;
+    }
+}
+
+static int expr_mutates_var(Expr *expr, const char *var_name) {
+    if (!expr || !var_name) return 0;
+    switch (expr->type) {
+        case EXPR_ASSIGN:
+            if (expr->as.assign.name && strcmp(expr->as.assign.name, var_name) == 0) return 1;
+            return expr_mutates_var(expr->as.assign.value, var_name);
+        case EXPR_PREFIX_INC:
+            return (expr->as.prefix_inc.operand &&
+                    expr->as.prefix_inc.operand->type == EXPR_IDENT &&
+                    strcmp(expr->as.prefix_inc.operand->as.ident.name, var_name) == 0) ||
+                   expr_mutates_var(expr->as.prefix_inc.operand, var_name);
+        case EXPR_PREFIX_DEC:
+            return (expr->as.prefix_dec.operand &&
+                    expr->as.prefix_dec.operand->type == EXPR_IDENT &&
+                    strcmp(expr->as.prefix_dec.operand->as.ident.name, var_name) == 0) ||
+                   expr_mutates_var(expr->as.prefix_dec.operand, var_name);
+        case EXPR_POSTFIX_INC:
+            return (expr->as.postfix_inc.operand &&
+                    expr->as.postfix_inc.operand->type == EXPR_IDENT &&
+                    strcmp(expr->as.postfix_inc.operand->as.ident.name, var_name) == 0) ||
+                   expr_mutates_var(expr->as.postfix_inc.operand, var_name);
+        case EXPR_POSTFIX_DEC:
+            return (expr->as.postfix_dec.operand &&
+                    expr->as.postfix_dec.operand->type == EXPR_IDENT &&
+                    strcmp(expr->as.postfix_dec.operand->as.ident.name, var_name) == 0) ||
+                   expr_mutates_var(expr->as.postfix_dec.operand, var_name);
+        case EXPR_BINARY:
+            return expr_mutates_var(expr->as.binary.left, var_name) ||
+                   expr_mutates_var(expr->as.binary.right, var_name);
+        case EXPR_UNARY:
+            return expr_mutates_var(expr->as.unary.operand, var_name);
+        case EXPR_CALL:
+            // Any function call might mutate a captured/global bound variable
+            if (expr->as.call.func && expr_mutates_var(expr->as.call.func, var_name)) return 1;
+            for (int i = 0; i < expr->as.call.num_args; i++) {
+                // Passing the bound as an argument (e.g. ref param) or calling closures
+                if (expr->as.call.args[i] && expr->as.call.args[i]->type == EXPR_IDENT &&
+                    strcmp(expr->as.call.args[i]->as.ident.name, var_name) == 0) {
+                    return 1;
+                }
+                if (expr_mutates_var(expr->as.call.args[i], var_name)) return 1;
+            }
+            return 0;
+        case EXPR_TERNARY:
+            return expr_mutates_var(expr->as.ternary.condition, var_name) ||
+                   expr_mutates_var(expr->as.ternary.true_expr, var_name) ||
+                   expr_mutates_var(expr->as.ternary.false_expr, var_name);
+        case EXPR_INDEX:
+            return expr_mutates_var(expr->as.index.object, var_name) ||
+                   expr_mutates_var(expr->as.index.index, var_name);
+        case EXPR_INDEX_ASSIGN:
+            return expr_mutates_var(expr->as.index_assign.object, var_name) ||
+                   expr_mutates_var(expr->as.index_assign.index, var_name) ||
+                   expr_mutates_var(expr->as.index_assign.value, var_name);
+        case EXPR_SET_PROPERTY:
+            return expr_mutates_var(expr->as.set_property.object, var_name) ||
+                   expr_mutates_var(expr->as.set_property.value, var_name);
+        default:
+            return 0;
+    }
+}
+
+// Check if a condition is a simple comparison on the variable with a safe, hoistable integer bound.
 int is_simple_comparison(Expr *expr, const char *var_name) {
     if (!expr || expr->type != EXPR_BINARY) return 0;
 
@@ -281,15 +395,21 @@ int is_simple_comparison(Expr *expr, const char *var_name) {
     int left_is_var = (left->type == EXPR_IDENT && strcmp(left->as.ident.name, var_name) == 0);
     int right_is_var = (right->type == EXPR_IDENT && strcmp(right->as.ident.name, var_name) == 0);
 
-    if (left_is_var) {
-        return right->type == EXPR_NUMBER ||
-               right->type == EXPR_IDENT ||
-               right->type == EXPR_GET_PROPERTY;
+    Expr *bound = NULL;
+    if (left_is_var) bound = right;
+    else if (right_is_var) bound = left;
+    else return 0;
+
+    // Integer literals (non-float, non-u64) are always safe to hoist.
+    if (bound->type == EXPR_NUMBER) {
+        return !bound->as.number.is_float && !bound->as.number.is_u64;
     }
-    if (right_is_var) {
-        return left->type == EXPR_NUMBER ||
-               left->type == EXPR_IDENT ||
-               left->type == EXPR_GET_PROPERTY;
+    // Plain identifiers are checked further in type_check_analyze_for_loop
+    // (must be integer-typed and not mutated in the loop body).
+    // EXPR_GET_PROPERTY (e.g. arr.length) is intentionally NOT hoisted because
+    // mutations/calls in the loop body can change the property value.
+    if (bound->type == EXPR_IDENT) {
+        return 1;
     }
 
     return 0;
@@ -316,6 +436,25 @@ void type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt) {
     // Check condition is a simple comparison
     if (!is_simple_comparison(cond, var_name)) {
         return;
+    }
+
+    // If the bound is an identifier, verify it is integer-typed (not a float
+    // that would be truncated by hml_to_i64) and is not mutated in the loop body.
+    Expr *left = cond->as.binary.left;
+    Expr *right = cond->as.binary.right;
+    Expr *bound = (left->type == EXPR_IDENT && strcmp(left->as.ident.name, var_name) == 0) ? right : left;
+    if (bound->type == EXPR_IDENT) {
+        if (stmt_mutates_var(body, bound->as.ident.name) ||
+            expr_mutates_var(inc, bound->as.ident.name)) {
+            return;
+        }
+        CheckedType *bt = type_check_infer_expr(ctx, bound);
+        if (!bt || !(bt->kind == CHECKED_I8 || bt->kind == CHECKED_I16 ||
+                     bt->kind == CHECKED_I32 || bt->kind == CHECKED_I64 ||
+                     bt->kind == CHECKED_U8 || bt->kind == CHECKED_U16 ||
+                     bt->kind == CHECKED_U32)) {
+            return;
+        }
     }
 
     // Check increment is a simple increment

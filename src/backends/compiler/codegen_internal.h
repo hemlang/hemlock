@@ -300,6 +300,12 @@ void codegen_match_unbox_restore(CodegenContext *ctx, int mark);
 // Returns NULL for types that don't have a direct HML_VAL mapping
 const char* type_kind_to_hml_val(TypeKind kind);
 
+// Emit a typed initialization/assignment applying type_annotation conversions
+// and validations (define, enum, typed array, compound, primitive).
+// When declare_const is non-zero, declares `const HmlValue <target> = ...;`.
+void codegen_emit_typed_init(CodegenContext *ctx, const char *target, const char *value,
+                             Type *type_annotation, int declare_const);
+
 // Map a TYPE_CUSTOM_OBJECT annotation's type name to an HML_VAL_* string for
 // the builtin identifier-lexed types (task/file/channel). Returns NULL for
 // user-defined types; callers check the type context for shadowing first.

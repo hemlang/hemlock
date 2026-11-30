@@ -1399,7 +1399,11 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
             if (stmt->as.const_stmt.value) {
                 if (stmt->line > 0) codegen_writeln(ctx, "hml_error_line = %d;", stmt->line);
                 char *value = codegen_expr(ctx, stmt->as.const_stmt.value);
-                codegen_writeln(ctx, "_main_%s = %s;", stmt->as.const_stmt.name, value);
+                size_t mlen = strlen(stmt->as.const_stmt.name) + 8;
+                char *main_target = malloc(mlen);
+                snprintf(main_target, mlen, "_main_%s", stmt->as.const_stmt.name);
+                codegen_emit_typed_init(ctx, main_target, value, stmt->as.const_stmt.type_annotation, 0);
+                free(main_target);
                 free(value);
             } else {
                 codegen_writeln(ctx, "_main_%s = hml_val_null();", stmt->as.const_stmt.name);
