@@ -714,6 +714,14 @@ HmlValue hml_ecdsa_free_key(HmlValue keypair) {
 
     if (pk_val.type == HML_VAL_PTR && pk_val.as.as_ptr != NULL) {
         EVP_PKEY_free((EVP_PKEY *)pk_val.as.as_ptr);
+        // Clear both key fields to prevent double-free or UAF on subsequent calls
+        for (int i = 0; i < obj->num_fields; i++) {
+            if (obj->fields[i].name &&
+                (strcmp(obj->fields[i].name, "private_key") == 0 ||
+                 strcmp(obj->fields[i].name, "public_key") == 0)) {
+                obj->fields[i].value = hml_val_null();
+            }
+        }
     }
 
     return hml_val_null();

@@ -274,6 +274,14 @@ Value builtin_ecdsa_free_key(Value *args, int num_args, ExecutionContext *ctx) {
 
     if (pk_val.type == VAL_PTR && pk_val.as.as_ptr != NULL) {
         EVP_PKEY_free((EVP_PKEY *)pk_val.as.as_ptr);
+        // Clear both key fields to prevent double-free or UAF on subsequent calls
+        for (int i = 0; i < obj->num_fields; i++) {
+            if (obj->fields[i].name &&
+                (strcmp(obj->fields[i].name, "private_key") == 0 ||
+                 strcmp(obj->fields[i].name, "public_key") == 0)) {
+                obj->fields[i].value = val_null();
+            }
+        }
     }
 
     return val_null();

@@ -25,6 +25,9 @@ void hml_array_push(HmlValue arr, HmlValue val) {
     }
 
     HmlArray *a = arr.as.as_array;
+    if (atomic_load(&a->freed)) {
+        hml_runtime_error("Cannot modify freed array");
+    }
 
     // Check element type for typed arrays
     if (a->element_type != HML_VAL_NULL && val.type != a->element_type) {
@@ -160,6 +163,9 @@ void hml_array_unshift(HmlValue arr, HmlValue val) {
     }
 
     HmlArray *a = arr.as.as_array;
+    if (atomic_load(&a->freed)) {
+        hml_runtime_error("Cannot modify freed array");
+    }
 
     // Check element type for typed arrays
     if (a->element_type != HML_VAL_NULL && val.type != a->element_type) {
@@ -198,6 +204,9 @@ void hml_array_insert(HmlValue arr, HmlValue index, HmlValue val) {
 
     int idx = hml_to_i32(index);
     HmlArray *a = arr.as.as_array;
+    if (atomic_load(&a->freed)) {
+        hml_runtime_error("Cannot modify freed array");
+    }
 
     // Check element type for typed arrays
     if (a->element_type != HML_VAL_NULL && val.type != a->element_type) {
@@ -589,16 +598,18 @@ HmlValue hml_array_filter(HmlValue arr, HmlValue predicate) {
     HmlArray *a = arr.as.as_array;
     HmlValue result = hml_val_array();
 
-    for (int i = 0; i < a->length; i++) {
-        HmlValue args[1] = { a->elements[i] };
+    for (int i = 0; i < a->length && a->elements != NULL; i++) {
+        // Retain element before invoking user predicate so mutations or free(arr)
+        // inside the predicate cannot cause UAF or NULL dereference.
+        HmlValue elem = a->elements[i];
+        hml_retain(&elem);
+        HmlValue args[1] = { elem };
         HmlValue keep = hml_call_function(predicate, args, 1);
         if (hml_to_bool(keep)) {
-            HmlValue elem = a->elements[i];
-            hml_retain(&elem);
             hml_array_push(result, elem);
-            hml_release(&elem);
         }
         hml_release(&keep);
+        hml_release(&elem);
     }
 
     return result;
@@ -774,8 +785,10 @@ HmlValue hml_array_flat(HmlValue arr) {
 typedef struct {
     HmlValue comparator;
     int has_comparator;
-    HmlArray *array;       // array being sorted, for the mid-sort resize check
+    HmlArray *array;       // array being sorted, for the mid-sort resize/realloc check
     int expected_length;
+    int expected_capacity;
+    HmlValue *expected_elements;
 } SortContext;
 
 // Default comparison function for sorting
@@ -843,7 +856,9 @@ static int compare_values(HmlValue a, HmlValue b, SortContext *ctx) {
     int cmp = numeric_compare(result, hml_val_i32(0));
     hml_release(&result);
 
-    if (ctx->array->length != ctx->expected_length) {
+    if (ctx->array->length != ctx->expected_length ||
+        ctx->array->capacity != ctx->expected_capacity ||
+        ctx->array->elements != ctx->expected_elements) {
         hml_runtime_error("sort() comparator resized the array being sorted");
     }
     return cmp;
@@ -924,8 +939,41 @@ void hml_array_sort(HmlValue arr, HmlValue comparator) {
     ctx.has_comparator = (comparator.type == HML_VAL_FUNCTION);
     ctx.array = a;
     ctx.expected_length = a->length;
+    ctx.expected_capacity = a->capacity;
+    ctx.expected_elements = a->elements;
 
-    merge_sort(a->elements, a->length, &ctx);
+    int n = a->length;
+    if ((size_t)n > SIZE_MAX / sizeof(HmlValue)) {
+        hml_runtime_error("sort() array too large");
+    }
+
+    // Sort a retained snapshot of the elements so comparator-side element
+    // overwrites (e.g. arr[0] = "new") or reallocs cannot free values that
+    // merge_sort holds in its working buffers.
+    HmlValue *work = malloc((size_t)n * sizeof(HmlValue));
+    if (!work) {
+        hml_runtime_error("sort() failed to allocate working buffer for %d elements", n);
+    }
+    for (int i = 0; i < n; i++) {
+        work[i] = a->elements[i];
+        hml_retain(&work[i]);
+    }
+
+    merge_sort(work, n, &ctx);
+
+    if (a->length != n || a->elements != ctx.expected_elements) {
+        for (int i = 0; i < n; i++) hml_release(&work[i]);
+        free(work);
+        hml_runtime_error("sort() comparator resized the array being sorted");
+    }
+
+    // Transfer retained ownership from work[] into a->elements[], releasing old slots.
+    for (int i = 0; i < n; i++) {
+        HmlValue old = a->elements[i];
+        a->elements[i] = work[i];
+        hml_release(&old);
+    }
+    free(work);
 }
 
 void hml_array_fill(HmlValue arr, HmlValue value, HmlValue start, HmlValue end) {
