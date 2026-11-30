@@ -19,22 +19,6 @@
 
 // ========== STRING METHODS ==========
 
-HmlValue hml_string_length(HmlValue str) {
-    if (str.type != HML_VAL_STRING || !str.as.as_string) {
-        return hml_val_i32(0);
-    }
-    HmlString *s = str.as.as_string;
-    // Return character (codepoint) count, not byte count
-    return hml_val_i32(hml_utf8_count_codepoints(s->data, s->length));
-}
-
-HmlValue hml_string_byte_length(HmlValue str) {
-    if (str.type != HML_VAL_STRING || !str.as.as_string) {
-        return hml_val_i32(0);
-    }
-    return hml_val_i32(str.as.as_string->length);
-}
-
 // Compute (and cache) the codepoint length of a string (atomic for concurrent reads)
 static int hml_string_codepoint_length(HmlString *s) {
     int len = atomic_load_explicit(&s->char_length, memory_order_relaxed);
@@ -43,6 +27,21 @@ static int hml_string_codepoint_length(HmlString *s) {
         atomic_store_explicit(&s->char_length, len, memory_order_relaxed);
     }
     return len;
+}
+
+HmlValue hml_string_length(HmlValue str) {
+    if (str.type != HML_VAL_STRING || !str.as.as_string) {
+        return hml_val_i32(0);
+    }
+    // Use cached codepoint count instead of rescanning the entire string on every call
+    return hml_val_i32(hml_string_codepoint_length(str.as.as_string));
+}
+
+HmlValue hml_string_byte_length(HmlValue str) {
+    if (str.type != HML_VAL_STRING || !str.as.as_string) {
+        return hml_val_i32(0);
+    }
+    return hml_val_i32(str.as.as_string->length);
 }
 
 HmlValue hml_string_char_at(HmlValue str, HmlValue index) {
@@ -56,6 +55,11 @@ HmlValue hml_string_char_at(HmlValue str, HmlValue index) {
 
     if (idx < 0 || idx >= char_len) {
         hml_runtime_error("char_at() index %d out of bounds (length=%d)", idx, char_len);
+    }
+
+    // O(1) fast path for pure-ASCII strings (codepoint index == byte offset)
+    if (char_len == s->length) {
+        return hml_val_rune((uint32_t)(unsigned char)s->data[idx]);
     }
 
     // Find byte offset of the character and decode the codepoint
@@ -94,8 +98,15 @@ HmlValue hml_string_substr(HmlValue str, HmlValue start, HmlValue length) {
     if (len < 0) len = 0;
     if (len > char_len - start_idx) len = char_len - start_idx;
 
-    int start_byte = hml_utf8_byte_offset(s->data, s->length, start_idx);
-    int end_byte = hml_utf8_byte_offset(s->data, s->length, start_idx + len);
+    int start_byte, end_byte;
+    if (char_len == s->length) {
+        // Pure-ASCII O(1) fast path
+        start_byte = start_idx;
+        end_byte = start_idx + len;
+    } else {
+        start_byte = hml_utf8_byte_offset(s->data, s->length, start_idx);
+        end_byte = start_byte + hml_utf8_byte_offset(s->data + start_byte, s->length - start_byte, len);
+    }
     int byte_len = end_byte - start_byte;
 
     char *result = malloc(byte_len + 1);
@@ -125,8 +136,15 @@ HmlValue hml_string_slice(HmlValue str, HmlValue start, HmlValue end) {
     if (end_idx < start_idx) end_idx = start_idx;
     if (end_idx > char_len) end_idx = char_len;
 
-    int start_byte = hml_utf8_byte_offset(s->data, s->length, start_idx);
-    int end_byte = hml_utf8_byte_offset(s->data, s->length, end_idx);
+    int start_byte, end_byte;
+    if (char_len == s->length) {
+        // Pure-ASCII O(1) fast path
+        start_byte = start_idx;
+        end_byte = end_idx;
+    } else {
+        start_byte = hml_utf8_byte_offset(s->data, s->length, start_idx);
+        end_byte = start_byte + hml_utf8_byte_offset(s->data + start_byte, s->length - start_byte, end_idx - start_idx);
+    }
     int byte_len = end_byte - start_byte;
 
     char *result = malloc(byte_len + 1);

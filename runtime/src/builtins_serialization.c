@@ -269,6 +269,7 @@ static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisited
             }
 
             hjbuf_append_char(buf, '}');
+            visited->count--;
             return 1;
         }
         case HML_VAL_ARRAY: {
@@ -289,11 +290,13 @@ static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisited
                 if (i > 0) hjbuf_append_char(buf, ',');
 
                 if (!serialize_to_buffer_impl(arr->elements[i], buf, visited)) {
+                    visited->count--;
                     return 0;
                 }
             }
 
             hjbuf_append_char(buf, ']');
+            visited->count--;
             return 1;
         }
         default:
@@ -639,8 +642,13 @@ static HmlValue json_parse_object(HmlJSONParser *p) {
     // per agent per dashboard poll, and every parsed object tree
     // leaked in full.
     obj->is_pooled = 0;
-    obj->hash_table = NULL;  // Lazy initialization
+    obj->hash_table = NULL;
     obj->hash_capacity = 0;
+    // Build hash table eagerly before returning (thread-safe: not yet published)
+    // so read-only JSON-parsed objects get O(1) property lookups instead of O(N) scans.
+    if (num_fields > 8) {
+        hml_object_build_hash(obj);
+    }
 
     HmlValue result;
     result.type = HML_VAL_OBJECT;

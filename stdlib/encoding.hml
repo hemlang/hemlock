@@ -24,7 +24,7 @@ fn base64_encode(input) {
 
 	// Convert string to bytes
 	let bytes = input.bytes();
-	let result = "";
+	let parts = [];
 
 	for (let i = 0; i < bytes.length; i = i + 3) {
 		// Read 3 bytes (24 bits)
@@ -45,23 +45,23 @@ fn base64_encode(input) {
 		let idx3 = (b2 & 15) << 2 | b3 >> 6 & 3;
 		let idx4 = b3 & 63;
 
-		result = result + BASE64_CHARS[idx1];
-		result = result + BASE64_CHARS[idx2];
+		parts.push(BASE64_CHARS[idx1]);
+		parts.push(BASE64_CHARS[idx2]);
 
 		if (i + 1 < bytes.length) {
-			result = result + BASE64_CHARS[idx3];
+			parts.push(BASE64_CHARS[idx3]);
 		} else {
-			result = result + BASE64_PAD;
+			parts.push(BASE64_PAD);
 		}
 
 		if (i + 2 < bytes.length) {
-			result = result + BASE64_CHARS[idx4];
+			parts.push(BASE64_CHARS[idx4]);
 		} else {
-			result = result + BASE64_PAD;
+			parts.push(BASE64_PAD);
 		}
 	}
 
-	return result;
+	return parts.join("");
 }
 
 // Decode Base64 string to original string
@@ -178,16 +178,16 @@ fn hex_encode(input) {
 	}
 
 	let bytes = input.bytes();
-	let result = "";
+	let parts = [];
 
 	for (b in bytes) {
 		let high = b >> 4 & 15;
 		let low = b & 15;
-		result = result + HEX_CHARS[high];
-		result = result + HEX_CHARS[low];
+		parts.push(HEX_CHARS[high]);
+		parts.push(HEX_CHARS[low]);
 	}
 
-	return result;
+	return parts.join("");
 }
 
 // Decode hexadecimal string to original string

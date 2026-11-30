@@ -249,11 +249,16 @@ static int serialize_to_buffer(Value val, JsonBuffer *buf, SerializeVisitedSet *
 
                 // Field value
                 if (!serialize_to_buffer(obj->fields[i].value, buf, visited, ctx)) {
+                    visited->count--;
                     return 0;
                 }
             }
 
-            if (!jbuf_append_char(buf, '}')) goto alloc_fail;
+            if (!jbuf_append_char(buf, '}')) {
+                visited->count--;
+                goto alloc_fail;
+            }
+            visited->count--;
             return 1;
         }
         case VAL_ARRAY: {
@@ -266,19 +271,30 @@ static int serialize_to_buffer(Value val, JsonBuffer *buf, SerializeVisitedSet *
             }
             if (!serialize_visited_add(visited, (Object*)arr)) goto alloc_fail;
 
-            if (!jbuf_append_char(buf, '[')) goto alloc_fail;
+            if (!jbuf_append_char(buf, '[')) {
+                visited->count--;
+                goto alloc_fail;
+            }
 
             for (int i = 0; i < arr->length; i++) {
                 if (i > 0) {
-                    if (!jbuf_append_char(buf, ',')) goto alloc_fail;
+                    if (!jbuf_append_char(buf, ',')) {
+                        visited->count--;
+                        goto alloc_fail;
+                    }
                 }
 
                 if (!serialize_to_buffer(arr->elements[i], buf, visited, ctx)) {
+                    visited->count--;
                     return 0;
                 }
             }
 
-            if (!jbuf_append_char(buf, ']')) goto alloc_fail;
+            if (!jbuf_append_char(buf, ']')) {
+                visited->count--;
+                goto alloc_fail;
+            }
+            visited->count--;
             return 1;
         }
         default:
