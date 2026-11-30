@@ -67,7 +67,8 @@ static int codegen_is_leaked_main_local(CodegenContext *ctx, const char *name) {
  *
  * Returns the temp variable name containing the result (same as result param).
  */
-char* codegen_expr_ident(CodegenContext *ctx, Expr *expr, char *result) {
+char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result, int *out_borrowed) {
+    if (out_borrowed) *out_borrowed = 0;
     // IMPORTANT: Check for local variables/parameters FIRST before builtin lookup.
     // This allows user code to shadow builtin names like 'fork', 'exec', etc.
     // We check: function parameters, scope variables, and local variables.
@@ -844,8 +845,18 @@ handle_variable:
             codegen_writeln(ctx, "HmlValue %s = hml_val_null();", result);
         }
     }
+    if (out_borrowed) {
+        // Caller borrows this plain HmlValue variable for the duration of a
+        // side-effect-free operation (index/property access) and will not release it.
+        *out_borrowed = 1;
+        return result;
+    }
     // OPTIMIZATION: Use conditional retain to skip for primitives (i32, i64, f64, bool)
     codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
 
     return result;
+}
+
+char* codegen_expr_ident(CodegenContext *ctx, Expr *expr, char *result) {
+    return codegen_expr_ident_borrowed(ctx, expr, result, NULL);
 }
