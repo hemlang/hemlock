@@ -1,0 +1,34 @@
+// Run with --sandbox: verify filesystem writes, network/DNS/HTTP/WS, and
+// signal restrictions are enforced identically in both interpreter and compiler.
+
+fn check(name: string, f) {
+    try {
+        f();
+        print(name + ": ALLOWED");
+    } catch (e) {
+        let msg = "" + e;
+        if (msg.contains("Sandbox violation")) {
+            print(name + ": blocked");
+        } else {
+            print(name + ": other error: " + msg);
+        }
+    }
+}
+
+import { append_file, remove_file, rename, copy_file, make_dir, remove_dir } from "@stdlib/fs";
+import { dns_resolve } from "@stdlib/net";
+import { get as http_get } from "@stdlib/http";
+import { kill } from "@stdlib/process";
+import { signal, raise, SIGUSR1 } from "@stdlib/signal";
+
+check("append_file", fn() { append_file("/tmp/hemlock_sb_test_unused.txt", "x"); });
+check("remove_file", fn() { remove_file("/tmp/hemlock_sb_test_unused.txt"); });
+check("rename", fn() { rename("/tmp/hemlock_sb_a", "/tmp/hemlock_sb_b"); });
+check("copy_file", fn() { copy_file("/etc/hosts", "/tmp/hemlock_sb_copy"); });
+check("make_dir", fn() { make_dir("/tmp/hemlock_sb_dir_unused", u32(0755)); });
+check("remove_dir", fn() { remove_dir("/tmp/hemlock_sb_dir_unused"); });
+check("dns_resolve", fn() { dns_resolve("localhost"); });
+check("http_get", fn() { http_get("http://127.0.0.1:1/", []); });
+check("kill", fn() { kill(999999, 0); });
+check("signal", fn() { signal(SIGUSR1, null); });
+check("raise", fn() { raise(0); });

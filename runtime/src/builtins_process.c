@@ -974,6 +974,9 @@ HmlValue hml_unsetenv(HmlValue name) {
 // signals). Mirrors the POSIX impl below: null on success, throws the
 // failure message, matching the interpreter.
 HmlValue hml_kill(HmlValue pid, HmlValue sig) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_SIGNALS)) {
+        hml_sandbox_error("sending signals (kill)");
+    }
     int p = hml_to_i32(pid);
     int s = hml_to_i32(sig);
     char errmsg[256];
@@ -1012,6 +1015,9 @@ HmlValue hml_waitpid(HmlValue pid, HmlValue options) {
 // as the interpreter — a failed signal is an exception in both backends, not
 // a -1 the caller has to test for.
 HmlValue hml_kill(HmlValue pid, HmlValue sig) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_SIGNALS)) {
+        hml_sandbox_error("sending signals (kill)");
+    }
     int p = hml_to_i32(pid);
     int s = hml_to_i32(sig);
     if (kill(p, s) != 0) {
@@ -1510,6 +1516,9 @@ static void hml_c_signal_handler(int signum) {
 }
 
 HmlValue hml_signal(HmlValue signum, HmlValue handler) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_SIGNALS)) {
+        hml_sandbox_error("signal handling");
+    }
     init_signal_handlers();
 
     // Validate signum
@@ -1567,6 +1576,9 @@ HmlValue hml_signal(HmlValue signum, HmlValue handler) {
 }
 
 HmlValue hml_raise(HmlValue signum) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_SIGNALS)) {
+        hml_sandbox_error("raising signals");
+    }
     if (signum.type != HML_VAL_I32) {
         hml_runtime_error("raise() signum must be an integer");
     }
@@ -1663,6 +1675,9 @@ HmlValue hml_write_fd(HmlValue fd, HmlValue data) {
 }
 
 HmlValue hml_dup2(HmlValue oldfd, HmlValue newfd) {
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_PROCESS)) {
+        hml_sandbox_error("file descriptor duplication (dup2)");
+    }
     int old_fd = hml_to_i32(oldfd);
     int new_fd = hml_to_i32(newfd);
 

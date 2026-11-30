@@ -1,0 +1,11 @@
+append_file: blocked
+remove_file: blocked
+rename: blocked
+copy_file: blocked
+make_dir: blocked
+remove_dir: blocked
+dns_resolve: blocked
+http_get: blocked
+kill: blocked
+signal: blocked
+raise: blocked

@@ -246,6 +246,11 @@ static const char* validate_ffi_path(const char *path) {
 // ========== FFI CORE FUNCTIONS ==========
 
 HmlValue hml_ffi_load(const char *path) {
+    // SANDBOX: Block dlopen() when FFI is restricted (prevents native library constructors)
+    if (hml_sandbox_check(HML_SANDBOX_RESTRICT_FFI)) {
+        hml_sandbox_error("FFI (loading native libraries)");
+    }
+
     // Translate library path for cross-platform compatibility (e.g., .so -> .dylib on macOS)
     const char *actual_path = translate_library_path(path);
 

@@ -69,12 +69,21 @@ int hml_sandbox_path_allowed(const char *path, int is_write) {
 
         // Resolve both paths to absolute form
         if (!realpath(path, resolved_path)) {
+#ifndef _WIN32
+            // Reject dangling symlinks: if the target itself is a symlink whose
+            // target does not exist, realpath() fails with ENOENT, and checking
+            // only the parent directory would allow creating/writing outside root.
+            struct stat lst;
+            if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+                return 0;
+            }
+#endif
             // Path doesn't exist yet - try resolving parent directory
             char *path_copy = hml_xstrdup(path);
             char *last_slash = strrchr(path_copy, '/');
             if (last_slash) {
                 *last_slash = '\0';
-                if (!realpath(path_copy, resolved_path)) {
+                if (!realpath(path_copy[0] ? path_copy : "/", resolved_path)) {
                     free(path_copy);
                     return 0;  // Parent doesn't exist
                 }
@@ -108,8 +117,7 @@ int hml_sandbox_path_allowed(const char *path, int is_write) {
 }
 
 void hml_sandbox_error(const char *operation) {
-    fprintf(stderr, "Sandbox violation: %s is not allowed in sandbox mode\n", operation);
-    exit(1);
+    hml_runtime_error_loc("Sandbox violation: %s is not allowed in sandbox mode", operation);
 }
 
 // Refuse a raw-memory operation under HML_SANDBOX_RESTRICT_UNSAFE_MEM.

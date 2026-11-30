@@ -1080,6 +1080,11 @@ HmlValue hml_append_file(HmlValue path, HmlValue content) {
         exit(1);
     }
 
+    // SANDBOX: Check file write permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 1)) {
+        hml_sandbox_error("file write operations");
+    }
+
     FILE *fp = fopen(path.as.as_string->data, "a");
     if (!fp) {
         fprintf(stderr, "Error: Failed to open '%s': %s\n", path.as.as_string->data, strerror(errno));
@@ -1095,6 +1100,11 @@ HmlValue hml_remove_file(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
         fprintf(stderr, "Error: remove_file() requires a string path\n");
         exit(1);
+    }
+
+    // SANDBOX: Check file write permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 1)) {
+        hml_sandbox_error("file deletion");
     }
 
     if (unlink(path.as.as_string->data) != 0) {
@@ -1114,6 +1124,12 @@ HmlValue hml_rename_file(HmlValue old_path, HmlValue new_path) {
         exit(1);
     }
 
+    // SANDBOX: Check file write permission for both source and destination
+    if (!hml_sandbox_path_allowed(old_path.as.as_string->data, 1) ||
+        !hml_sandbox_path_allowed(new_path.as.as_string->data, 1)) {
+        hml_sandbox_error("file renaming");
+    }
+
     if (rename(old_path.as.as_string->data, new_path.as.as_string->data) != 0) {
         fprintf(stderr, "Error: Failed to rename '%s' to '%s': %s\n",
             old_path.as.as_string->data, new_path.as.as_string->data, strerror(errno));
@@ -1130,6 +1146,14 @@ HmlValue hml_copy_file(HmlValue src_path, HmlValue dest_path) {
     if (dest_path.type != HML_VAL_STRING || !dest_path.as.as_string) {
         fprintf(stderr, "Error: copy_file() requires string dest_path\n");
         exit(1);
+    }
+
+    // SANDBOX: Check read permission on source and write permission on destination
+    if (!hml_sandbox_path_allowed(src_path.as.as_string->data, 0)) {
+        hml_sandbox_error("file read outside sandbox root");
+    }
+    if (!hml_sandbox_path_allowed(dest_path.as.as_string->data, 1)) {
+        hml_sandbox_error("file write operations");
     }
 
     FILE *src_fp = fopen(src_path.as.as_string->data, "rb");
@@ -1191,6 +1215,11 @@ HmlValue hml_file_stat(HmlValue path) {
         hml_throw(hml_val_string("file_stat() requires a string path"));
     }
 
+    // SANDBOX: Check file read permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 0)) {
+        hml_sandbox_error("file stat outside sandbox root");
+    }
+
     struct stat st;
     if (stat(path.as.as_string->data, &st) != 0) {
         char err_buf[512];
@@ -1218,6 +1247,11 @@ HmlValue hml_make_dir(HmlValue path, HmlValue mode) {
         exit(1);
     }
 
+    // SANDBOX: Check file write permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 1)) {
+        hml_sandbox_error("directory creation");
+    }
+
     uint32_t dir_mode = 0755;  // Default mode
     if (mode.type == HML_VAL_U32) {
         dir_mode = mode.as.as_u32;
@@ -1239,6 +1273,11 @@ HmlValue hml_remove_dir(HmlValue path) {
         exit(1);
     }
 
+    // SANDBOX: Check file write permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 1)) {
+        hml_sandbox_error("directory removal");
+    }
+
     if (rmdir(path.as.as_string->data) != 0) {
         fprintf(stderr, "Error: Failed to remove directory '%s': %s\n",
             path.as.as_string->data, strerror(errno));
@@ -1251,6 +1290,11 @@ HmlValue hml_list_dir(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
         fprintf(stderr, "Error: list_dir() requires a string path\n");
         exit(1);
+    }
+
+    // SANDBOX: Check directory read permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 0)) {
+        hml_sandbox_error("directory listing outside sandbox root");
     }
 
     DIR *dir = opendir(path.as.as_string->data);
@@ -1287,6 +1331,11 @@ HmlValue hml_chdir(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
         fprintf(stderr, "Error: chdir() requires a string path\n");
         exit(1);
+    }
+
+    // SANDBOX: Check directory access permission
+    if (!hml_sandbox_path_allowed(path.as.as_string->data, 0)) {
+        hml_sandbox_error("changing directory outside sandbox root");
     }
 
     if (chdir(path.as.as_string->data) != 0) {

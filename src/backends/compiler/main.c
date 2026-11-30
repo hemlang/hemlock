@@ -1260,6 +1260,7 @@ int main(int argc, char **argv) {
                             HML_SANDBOX_RESTRICT_NETWORK |
                             HML_SANDBOX_RESTRICT_PROCESS |
                             HML_SANDBOX_RESTRICT_FILE_WRITE |
+                            HML_SANDBOX_RESTRICT_SIGNALS |
                             HML_SANDBOX_RESTRICT_UNSAFE_MEM;
         if (opts.sandbox_root) {
             ctx->sandbox_flags |= HML_SANDBOX_RESTRICT_FILE_READ;

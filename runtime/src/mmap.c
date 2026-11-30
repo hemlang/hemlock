@@ -97,7 +97,13 @@ HmlValue hml_builtin_mmap_open(HmlClosureEnv *env, HmlValue path, HmlValue mode)
     memcpy(cpath, path_str->data, path_str->length);
     cpath[path_str->length] = '\0';
 
-    int open_flags = (strcmp(mode_str, "rw") == 0) ? O_RDWR : O_RDONLY;
+    int is_write = (strcmp(mode_str, "rw") == 0);
+    if (!hml_sandbox_path_allowed(cpath, is_write)) {
+        free(cpath);
+        hml_sandbox_error(is_write ? "file write operations" : "file read outside sandbox root");
+    }
+
+    int open_flags = is_write ? O_RDWR : O_RDONLY;
     int fd = open(cpath, open_flags);
     if (fd < 0) {
         fprintf(stderr, "Error: mmap_open() failed to open '%s': %s\n", cpath, strerror(errno));
