@@ -22,32 +22,54 @@ static uint32_t djb2_hash(const char *str) {
     return hash;
 }
 
-// Rebuild hash table for object (called after adding fields or on first lookup)
+// Rebuild hash table for object with power-of-two capacity (load factor <= 0.7)
 static void object_hash_rebuild(HmlObject *obj) {
-    // Free existing hash table
     free(obj->hash_table);
 
-    // Create hash table with 2x capacity for good load factor
-    int new_capacity = obj->num_fields < 4 ? 8 : obj->num_fields * 2;
-    obj->hash_table = hml_xmalloc(sizeof(int) * new_capacity);
+    int new_capacity = 16;
+    while (new_capacity < obj->num_fields * 2 && new_capacity <= INT_MAX / 2) {
+        new_capacity *= 2;
+    }
+    obj->hash_table = hml_xmalloc(sizeof(int) * (size_t)new_capacity);
     obj->hash_capacity = new_capacity;
 
-    // Initialize all slots to -1 (empty)
     for (int i = 0; i < new_capacity; i++) {
         obj->hash_table[i] = -1;
     }
 
-    // Rehash all existing fields (using unified field storage)
+    int mask = new_capacity - 1;
     for (int i = 0; i < obj->num_fields; i++) {
         uint32_t hash = djb2_hash(obj->fields[i].name);
-        int slot = hash % new_capacity;
+        int slot = (int)(hash & (uint32_t)mask);
 
-        // Linear probing to find empty slot
         while (obj->hash_table[slot] != -1) {
-            slot = (slot + 1) % new_capacity;
+            slot = (slot + 1) & mask;
         }
         obj->hash_table[slot] = i;
     }
+}
+
+void hml_object_build_hash(HmlObject *obj) {
+    if (obj && obj->num_fields > 0) {
+        object_hash_rebuild(obj);
+    }
+}
+
+// Amortized O(1) insertion into the object's hash table (rebuilds only when
+// uninitialized or load factor exceeds 0.7).
+static void object_hash_insert(HmlObject *obj, int field_idx) {
+    if (!obj->hash_table || obj->hash_capacity <= 0 ||
+        obj->num_fields * 10 > obj->hash_capacity * 7) {
+        object_hash_rebuild(obj);
+        return;
+    }
+    int mask = obj->hash_capacity - 1;
+    uint32_t hash = djb2_hash(obj->fields[field_idx].name);
+    int slot = (int)(hash & (uint32_t)mask);
+    while (obj->hash_table[slot] != -1) {
+        slot = (slot + 1) & mask;
+    }
+    obj->hash_table[slot] = field_idx;
 }
 
 // Look up field index by name, returns -1 if not found.
@@ -78,10 +100,11 @@ static int object_lookup_field(HmlObject *obj, const char *name) {
         return -1;  // Empty object
     }
 
-    // Fast path: hash table already built (by set/delete). Read-only.
+    // Fast path: hash table already built (by set/delete/json_parse). Read-only.
     if (obj->hash_table && obj->hash_capacity > 0) {
+        int mask = obj->hash_capacity - 1;
         uint32_t hash = djb2_hash(name);
-        int slot = hash % obj->hash_capacity;
+        int slot = (int)(hash & (uint32_t)mask);
         int start_slot = slot;
 
         // Linear probing (using unified field storage)
@@ -90,7 +113,7 @@ static int object_lookup_field(HmlObject *obj, const char *name) {
             if (strcmp(obj->fields[idx].name, name) == 0) {
                 return idx;  // Found
             }
-            slot = (slot + 1) % obj->hash_capacity;
+            slot = (slot + 1) & mask;
             if (slot == start_slot) {
                 break;  // Full circle, not found
             }
@@ -200,14 +223,15 @@ void hml_object_set_field(HmlValue obj, const char *field, HmlValue val) {
         o->capacity = new_cap;
     }
 
-    o->fields[o->num_fields].name = hml_xstrdup(field);
-    o->fields[o->num_fields].value = val;
-    hml_retain(&o->fields[o->num_fields].value);
+    int new_idx = o->num_fields;
+    o->fields[new_idx].name = hml_xstrdup(field);
+    o->fields[new_idx].value = val;
+    hml_retain(&o->fields[new_idx].value);
     o->num_fields++;
 
-    // Eagerly rebuild hash table to avoid thread-unsafe lazy initialization.
-    // Without this, concurrent readers race on the lazy init in object_lookup_field.
-    object_hash_rebuild(o);
+    // Amortized O(1) hash table insertion (avoids O(N^2) rebuild on every insert
+    // while keeping the table eagerly populated for lock-free concurrent reads).
+    object_hash_insert(o, new_idx);
 }
 
 int hml_object_has_field(HmlValue obj, const char *field) {
