@@ -386,7 +386,8 @@ HmlValue hml_string_byte_length(HmlValue str);
 HmlValue hml_string_char_count(HmlValue str);  // UTF-8 codepoint count
 HmlValue hml_string_char_at(HmlValue str, HmlValue index);
 HmlValue hml_string_byte_at(HmlValue str, HmlValue index);
-HmlValue hml_string_rune_at(HmlValue str, HmlValue index);  // UTF-8 aware rune at char index
+HmlValue hml_string_rune_at(HmlValue str, HmlValue index);
+HmlValue hml_string_next_rune(HmlString *s, int32_t *byte_pos);  // UTF-8 aware rune at char index
 HmlValue hml_string_substr(HmlValue str, HmlValue start, HmlValue length);
 HmlValue hml_string_substr_from(HmlValue str, HmlValue start);  // substr(start) to end of string
 HmlValue hml_string_slice(HmlValue str, HmlValue start, HmlValue end);
