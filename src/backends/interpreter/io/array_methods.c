@@ -145,7 +145,8 @@ static int sort_default_compare(Value a, Value b) {
 // pointer the merge is walking, so that is rejected with a clear error rather
 // than left as a use-after-free.
 static int sort_compare(Value a, Value b, Value comparator, int has_comparator,
-                        Array *arr, int expected_length, ExecutionContext *ctx, int *out) {
+                        Array *arr, int expected_length, int expected_capacity,
+                        Value *expected_elements, ExecutionContext *ctx, int *out) {
     if (!has_comparator) {
         *out = sort_default_compare(a, b);
         return 1;
@@ -167,28 +168,24 @@ static int sort_compare(Value a, Value b, Value comparator, int has_comparator,
     *out = sort_numeric_compare(cmp_result, val_i32(0));
     value_release(cmp_result);
 
-    if (arr->length != expected_length) {
+    if (arr->length != expected_length ||
+        arr->capacity != expected_capacity ||
+        arr->elements != expected_elements) {
         throw_runtime_error(ctx, "sort() comparator resized the array being sorted");
         return 0;
     }
     return 1;
 }
 
-// Merge the adjacent sorted runs arr[lo..mid) and arr[mid..hi).
-//
-// The merged output is built in scratch[lo..hi) and only copied back over the
-// array once the merge has completed, so a comparator that throws part-way
-// through leaves the array as a valid permutation of its elements: no slot is
-// ever duplicated, so no element's reference count is corrupted.
-static int sort_merge_runs(Array *arr, Value *scratch, int lo, int mid, int hi,
-                           Value comparator, int has_comparator, int n,
-                           ExecutionContext *ctx) {
-    Value *elems = arr->elements;
+// Merge the adjacent sorted runs work[lo..mid) and work[mid..hi).
+static int sort_merge_runs(Array *arr, Value *work, Value *scratch, int lo, int mid, int hi,
+                           Value comparator, int has_comparator, int n, int expected_capacity,
+                           Value *expected_elements, ExecutionContext *ctx) {
     int cmp;
 
     // Fast path: the two runs are already in order, so nothing has to move.
     // This is what keeps an already-sorted array at O(n) comparisons overall.
-    if (!sort_compare(elems[mid - 1], elems[mid], comparator, has_comparator, arr, n, ctx, &cmp)) {
+    if (!sort_compare(work[mid - 1], work[mid], comparator, has_comparator, arr, n, expected_capacity, expected_elements, ctx, &cmp)) {
         return 0;
     }
     if (cmp <= 0) {
@@ -197,20 +194,20 @@ static int sort_merge_runs(Array *arr, Value *scratch, int lo, int mid, int hi,
 
     int i = lo, j = mid, k = lo;
     while (i < mid && j < hi) {
-        if (!sort_compare(elems[i], elems[j], comparator, has_comparator, arr, n, ctx, &cmp)) {
+        if (!sort_compare(work[i], work[j], comparator, has_comparator, arr, n, expected_capacity, expected_elements, ctx, &cmp)) {
             return 0;
         }
         // `<= 0` takes from the left run on ties, which makes the sort stable.
         if (cmp <= 0) {
-            scratch[k++] = elems[i++];
+            scratch[k++] = work[i++];
         } else {
-            scratch[k++] = elems[j++];
+            scratch[k++] = work[j++];
         }
     }
-    while (i < mid) scratch[k++] = elems[i++];
-    while (j < hi)  scratch[k++] = elems[j++];
+    while (i < mid) scratch[k++] = work[i++];
+    while (j < hi)  scratch[k++] = work[j++];
 
-    memcpy(elems + lo, scratch + lo, (size_t)(hi - lo) * sizeof(Value));
+    memcpy(work + lo, scratch + lo, (size_t)(hi - lo) * sizeof(Value));
     return 1;
 }
 
@@ -221,28 +218,58 @@ static int sort_merge_runs(Array *arr, Value *scratch, int lo, int mid, int hi,
 static int array_merge_sort(Array *arr, Value comparator, int has_comparator,
                             ExecutionContext *ctx) {
     int n = arr->length;
+    int expected_capacity = arr->capacity;
+    Value *expected_elements = arr->elements;
     if ((size_t)n > SIZE_MAX / sizeof(Value)) {
         throw_runtime_error(ctx, "sort() array too large");
         return 0;
     }
+    // Sort a retained snapshot of elements so comparator-side overwrites or
+    // push+pop reallocs cannot cause UAF or element double-free.
+    Value *work = malloc((size_t)n * sizeof(Value));
     Value *scratch = malloc((size_t)n * sizeof(Value));
-    if (!scratch) {
+    if (!work || !scratch) {
+        free(work);
+        free(scratch);
         throw_runtime_error(ctx, "sort() failed to allocate scratch space for %d elements", n);
         return 0;
+    }
+    for (int i = 0; i < n; i++) {
+        work[i] = arr->elements[i];
+        value_retain(work[i]);
     }
 
     // `width` is 64-bit so the doubling cannot overflow for large `n`.
     for (long long width = 1; width < n; width *= 2) {
         for (long long lo = 0; lo + width < n; lo += 2 * width) {
             long long end = lo + 2 * width;
-            if (!sort_merge_runs(arr, scratch, (int)lo, (int)(lo + width),
-                                 end < n ? (int)end : n, comparator, has_comparator, n, ctx)) {
+            if (!sort_merge_runs(arr, work, scratch, (int)lo, (int)(lo + width),
+                                 end < n ? (int)end : n, comparator, has_comparator,
+                                 n, expected_capacity, expected_elements, ctx)) {
+                for (int i = 0; i < n; i++) value_release(work[i]);
+                free(work);
                 free(scratch);
                 return 0;
             }
         }
     }
 
+    if (arr->length != n || arr->capacity != expected_capacity || arr->elements != expected_elements) {
+        for (int i = 0; i < n; i++) value_release(work[i]);
+        free(work);
+        free(scratch);
+        throw_runtime_error(ctx, "sort() comparator resized the array being sorted");
+        return 0;
+    }
+
+    // Transfer retained ownership from work[] into arr->elements[], releasing old slots.
+    for (int i = 0; i < n; i++) {
+        Value old = arr->elements[i];
+        arr->elements[i] = work[i];
+        value_release(old);
+    }
+
+    free(work);
     free(scratch);
     return 1;
 }
@@ -506,13 +533,16 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
                 return check_result;
             }
 
+            if (arr->freed) {
+                return throw_runtime_error(ctx, "Cannot modify freed array");
+            }
             // Ensure capacity
             if (arr->length >= arr->capacity) {
                 // SECURITY: Check for integer overflow before doubling
                 if (arr->capacity > INT_MAX / 2) {
                     return throw_runtime_error(ctx, "Array capacity overflow");
                 }
-                int new_capacity = arr->capacity * 2;
+                int new_capacity = (arr->capacity == 0) ? 4 : arr->capacity * 2;
                 Value *new_elements = realloc(arr->elements, sizeof(Value) * (size_t)new_capacity);
                 if (!new_elements) {
                     return throw_runtime_error(ctx, "Memory allocation failed");
@@ -565,13 +595,16 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
                 return check_result;
             }
 
+            if (arr->freed) {
+                return throw_runtime_error(ctx, "Cannot modify freed array");
+            }
             // Ensure capacity
             if (arr->length >= arr->capacity) {
                 // SECURITY: Check for integer overflow before doubling
                 if (arr->capacity > INT_MAX / 2) {
                     return throw_runtime_error(ctx, "Array capacity overflow");
                 }
-                int new_capacity = arr->capacity * 2;
+                int new_capacity = (arr->capacity == 0) ? 4 : arr->capacity * 2;
                 Value *new_elements = realloc(arr->elements, sizeof(Value) * (size_t)new_capacity);
                 if (!new_elements) {
                     return throw_runtime_error(ctx, "Memory allocation failed");
@@ -832,25 +865,30 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
             }
 
             Array *result = array_new();
-            for (int i = 0; i < arr->length; i++) {
-                // Prepare callback arguments: (element, index)
+            for (int i = 0; i < arr->length && arr->elements != NULL; i++) {
+                // Retain element before invoking user predicate so mutations or free(arr)
+                // inside the predicate cannot cause UAF or NULL dereference.
+                Value elem = arr->elements[i];
+                value_retain(elem);
                 Value callback_args[2];
-                callback_args[0] = arr->elements[i];
+                callback_args[0] = elem;
                 callback_args[1] = val_i32(i);
 
                 // Call the predicate function
                 Value predicate_result = call_function_value(args[0], callback_args, 1, ctx);
                 if (ctx->exception_state.is_throwing) {
-                    // Clean up and propagate exception
+                    value_release(elem);
+                    array_release(result);
                     return val_null();
                 }
 
                 // Check if predicate returned truthy value
                 if (value_is_truthy(predicate_result)) {
-                    array_push(result, arr->elements[i]);
+                    array_push(result, elem);
                 }
 
                 value_release(predicate_result);
+                value_release(elem);
             }
             return val_array(result);
         }

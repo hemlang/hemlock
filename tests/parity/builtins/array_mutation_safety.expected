@@ -1,0 +1,5 @@
+filter_free: 1 hello
+sort_realloc: caught
+sort_overwrite: alpha,beta,delta,gamma
+unshift_freed: caught
+insert_freed: caught
