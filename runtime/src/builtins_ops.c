@@ -334,7 +334,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
 
     // Pointer arithmetic: ptr + int, ptr - int, and commutative int + ptr
     // (rejects floats to match interpreter semantics)
-    if (left.type == HML_VAL_PTR && hml_is_integer_type(right)) {
+    if (left.type == HML_VAL_PTR && hml_is_integer(right)) {
         hml_sandbox_deny_unsafe_mem("pointer arithmetic");
         int64_t offset = hml_to_i64(right);
         switch (op) {
@@ -346,7 +346,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
                 hml_runtime_error("Invalid operation for pointer type");
         }
     }
-    if (hml_is_integer_type(left) && right.type == HML_VAL_PTR && op == HML_OP_ADD) {
+    if (hml_is_integer(left) && right.type == HML_VAL_PTR && op == HML_OP_ADD) {
         hml_sandbox_deny_unsafe_mem("pointer arithmetic");
         int64_t offset = hml_to_i64(left);
         return hml_val_ptr((char*)right.as.as_ptr + offset);
