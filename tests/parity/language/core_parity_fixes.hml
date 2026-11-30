@@ -1,0 +1,81 @@
+// Parity tests for core compiler/interpreter fixes:
+// 1. for-loop dynamic/mutated/float bounds
+let arr = [1, 2];
+for (let i = 0; i < arr.length; i++) {
+    if (arr.length < 5) { arr.push(i + 10); }
+}
+print("for_arr_len:", arr.length);
+
+let limit = 3.5;
+let fcount = 0;
+for (let i = 0; i < limit; i++) { fcount++; }
+print("for_float:", fcount);
+
+let dyn = 3;
+let dcount = 0;
+for (let i = 0; i < dyn; i++) {
+    dcount++;
+    if (i == 1) { dyn = 5; }
+}
+print("for_mut:", dcount);
+
+// 2. const type annotations (top-level and local)
+define Point { x: i32, y?: 10 }
+const top_i64: i64 = 42;
+const top_pt: Point = { x: 1 };
+print("const_top:", typeof(top_i64), typeof(top_pt), top_pt.y);
+
+fn test_local_const() {
+    const loc_i64: i64 = 99;
+    const loc_pt: Point = { x: 2 };
+    print("const_loc:", typeof(loc_i64), typeof(loc_pt), loc_pt.y);
+}
+test_local_const();
+
+// 3. match object patterns require field existence
+let obj = { a: 1 };
+let mr = match (obj) {
+    { a, b } => "both:" + b,
+    { a } => "only_a:" + a,
+    _ => "none"
+};
+print("match_obj:", mr);
+
+// 4. u64 literal with i64 operand must not take signed i64 fast path
+fn test_u64_shift() {
+    let x: i64 = 1;
+    let r = 18446744073709551615 >> x;
+    print("u64_shift:", r, typeof(r));
+}
+test_u64_shift();
+
+// 5. define object field validation enforces numeric conversion and range checks
+define Packet { tag: u8, id: i64 }
+let ok_pkt: Packet = { tag: 200, id: 42 };
+print("define_ok:", ok_pkt.tag, typeof(ok_pkt.tag), typeof(ok_pkt.id));
+try {
+    let bad_pkt: Packet = { tag: 300, id: 42 };
+    print("define_range: ALLOWED");
+} catch (e) {
+    print("define_range: caught");
+}
+
+// 6. enum with non-literal expression variant values
+let base = 10;
+enum Status {
+    A = base + 5,
+    B,
+    C
+}
+let st: Status = Status.A;
+print("enum_expr:", Status.A, Status.B, Status.C, st);
+
+// 7. user locals named _ovt / _ngt must not collide with compiler overflow temps
+fn test_temp_names() {
+    let _ovt: i32 = 10;
+    let _ngt: i32 = 7;
+    let y: i32 = _ovt + 1;
+    let z: i32 = -_ngt;
+    print("temps:", y, z);
+}
+test_temp_names();

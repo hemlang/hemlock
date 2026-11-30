@@ -162,11 +162,13 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
                 const char *word = (expr->as.binary.op == OP_ADD) ? "addition"
                                  : (expr->as.binary.op == OP_SUB) ? "subtraction"
                                                                   : "multiplication";
-                size_t clen = strlen(promoted_left) + strlen(promoted_right) + 192;
+                char *ovt = codegen_temp(ctx);
+                size_t clen = strlen(promoted_left) + strlen(promoted_right) + strlen(ovt) * 3 + 192;
                 char *checked = malloc(clen);
                 snprintf(checked, clen,
-                         "({ %s _ovt; if (%s(%s, %s, &_ovt)) hml_runtime_error_line(\"Integer overflow: %s %s\"); _ovt; })",
-                         cty, builtin, promoted_left, promoted_right, tyname, word);
+                         "({ %s %s; if (%s(%s, %s, &%s)) hml_runtime_error_line(\"Integer overflow: %s %s\"); %s; })",
+                         cty, ovt, builtin, promoted_left, promoted_right, ovt, tyname, word, ovt);
+                free(ovt);
                 *out_type = result_type;
                 free(promoted_left);
                 free(promoted_right);
@@ -211,11 +213,13 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
                         const char *cty = (operand_type == CHECKED_I32) ? "int32_t" : "int64_t";
                         const char *minmac = (operand_type == CHECKED_I32) ? "INT32_MIN" : "INT64_MIN";
                         const char *tyname = (operand_type == CHECKED_I32) ? "i32" : "i64";
-                        size_t clen = strlen(operand) + 160;
+                        char *ngt = codegen_temp(ctx);
+                        size_t clen = strlen(operand) + strlen(ngt) * 3 + 160;
                         char *checked = malloc(clen);
                         snprintf(checked, clen,
-                                 "({ %s _ngt = %s; if (_ngt == %s) hml_runtime_error_loc(\"Integer overflow: %s negation\"); -_ngt; })",
-                                 cty, operand, minmac, tyname);
+                                 "({ %s %s = %s; if (%s == %s) hml_runtime_error_loc(\"Integer overflow: %s negation\"); -%s; })",
+                                 cty, ngt, operand, ngt, minmac, tyname, ngt);
+                        free(ngt);
                         *out_type = operand_type;
                         free(operand);
                         return checked;
@@ -302,7 +306,7 @@ static InferredNumericType infer_numeric_type(CodegenContext *ctx, Expr *expr) {
                 return INFER_F64;
             }
             if (expr->as.number.is_u64) {
-                return INFER_I64;  // Treat u64 as i64 for binary op inference
+                return INFER_UNKNOWN;  // u64 must not take signed i64 fast paths
             }
             // Check if it fits in i32
             if (expr->as.number.int_value >= INT32_MIN &&

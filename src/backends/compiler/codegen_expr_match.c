@@ -314,6 +314,10 @@ void codegen_pattern_match(CodegenContext *ctx, Pattern *pattern, const char *sc
                 char *field_val = codegen_temp(ctx);
                 char *escaped_name = codegen_escape_string(field->name);
 
+                // Verify the field actually exists on the object (parity with interpreter)
+                codegen_writeln(ctx, "if (!hml_object_has_field(%s, \"%s\")) goto %s;",
+                              scrutinee, escaped_name, fail_label);
+
                 // Get field from object
                 codegen_writeln(ctx, "HmlValue %s = hml_object_get_field(%s, \"%s\");",
                               field_val, scrutinee, escaped_name);

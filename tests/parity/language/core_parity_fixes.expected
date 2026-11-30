@@ -1,0 +1,11 @@
+for_arr_len: 5
+for_float: 4
+for_mut: 5
+const_top: i64 Point 10
+const_loc: i64 Point 10
+match_obj: only_a:1
+u64_shift: 9223372036854775807 u64
+define_ok: 200 u8 i64
+define_range: caught
+enum_expr: 15 16 17 15
+temps: 11 -7

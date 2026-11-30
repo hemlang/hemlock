@@ -17,6 +17,150 @@ static char *codegen_emit_condition_bool(CodegenContext *ctx, Expr *condition) {
     return cond_bool;
 }
 
+void codegen_emit_typed_init(CodegenContext *ctx, const char *target, const char *value,
+                             Type *type_annotation, int declare_const) {
+    char *converted = codegen_temp(ctx);
+    int assigned = 0;
+
+    if (type_annotation && type_annotation->kind == TYPE_CUSTOM_OBJECT && type_annotation->type_name) {
+        const char *custom_name = type_annotation->type_name;
+        CheckedType *resolved_type = NULL;
+        if (ctx->type_ctx) {
+            TypeAliasDef *alias = type_check_lookup_type_alias(ctx->type_ctx, custom_name);
+            if (alias && alias->aliased_type) {
+                resolved_type = alias->aliased_type;
+            }
+        }
+        if (resolved_type) {
+            const char *hml_type = NULL;
+            switch (resolved_type->kind) {
+                case CHECKED_I8: hml_type = "HML_VAL_I8"; break;
+                case CHECKED_I16: hml_type = "HML_VAL_I16"; break;
+                case CHECKED_I32: hml_type = "HML_VAL_I32"; break;
+                case CHECKED_I64: hml_type = "HML_VAL_I64"; break;
+                case CHECKED_U8: hml_type = "HML_VAL_U8"; break;
+                case CHECKED_U16: hml_type = "HML_VAL_U16"; break;
+                case CHECKED_U32: hml_type = "HML_VAL_U32"; break;
+                case CHECKED_U64: hml_type = "HML_VAL_U64"; break;
+                case CHECKED_F32: hml_type = "HML_VAL_F32"; break;
+                case CHECKED_F64: hml_type = "HML_VAL_F64"; break;
+                case CHECKED_BOOL: hml_type = "HML_VAL_BOOL"; break;
+                case CHECKED_STRING: hml_type = "HML_VAL_STRING"; break;
+                case CHECKED_RUNE: hml_type = "HML_VAL_RUNE"; break;
+                case CHECKED_PTR: hml_type = "HML_VAL_PTR"; break;
+                case CHECKED_BUFFER: hml_type = "HML_VAL_BUFFER"; break;
+                case CHECKED_NULL: hml_type = "HML_VAL_NULL"; break;
+                case CHECKED_FUNCTION: hml_type = "HML_VAL_FUNCTION"; break;
+                case CHECKED_ARRAY: hml_type = "HML_VAL_ARRAY"; break;
+                case CHECKED_OBJECT: hml_type = "HML_VAL_OBJECT"; break;
+                case CHECKED_TASK: hml_type = "HML_VAL_TASK"; break;
+                case CHECKED_FILE: hml_type = "HML_VAL_FILE"; break;
+                case CHECKED_CHANNEL: hml_type = "HML_VAL_CHANNEL"; break;
+                case CHECKED_CUSTOM:
+                    if (resolved_type->type_name) {
+                        codegen_writeln(ctx, "HmlValue %s = hml_validate_object_type(%s, \"%s\");",
+                                      converted, value, resolved_type->type_name);
+                        assigned = 1;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (hml_type) {
+                if (type_annotation->nullable) {
+                    codegen_writeln(ctx, "HmlValue %s = (%s.type == HML_VAL_NULL) ? %s : hml_convert_to_type(%s, %s);",
+                                  converted, value, value, value, hml_type);
+                } else {
+                    codegen_writeln(ctx, "HmlValue %s = hml_convert_to_type(%s, %s);",
+                                  converted, value, hml_type);
+                }
+                assigned = 1;
+            }
+        } else {
+            const char *builtin_val =
+                is_user_defined_type_name(ctx->type_ctx, custom_name)
+                ? NULL : builtin_type_name_to_hml_val(custom_name);
+            int is_enum = 0;
+            if (!builtin_val && ctx->type_ctx) {
+                is_enum = (type_check_lookup_enum(ctx->type_ctx, custom_name) != NULL);
+            }
+            if (builtin_val) {
+                if (type_annotation->nullable) {
+                    codegen_writeln(ctx, "HmlValue %s = (%s.type == HML_VAL_NULL) ? %s : hml_convert_to_type(%s, %s);",
+                                  converted, value, value, value, builtin_val);
+                } else {
+                    codegen_writeln(ctx, "HmlValue %s = hml_convert_to_type(%s, %s);",
+                                  converted, value, builtin_val);
+                }
+                assigned = 1;
+            } else if (is_enum) {
+                codegen_writeln(ctx, "HmlValue %s = hml_validate_enum_value(%s, \"%s\");",
+                              converted, value, custom_name);
+                assigned = 1;
+            } else {
+                if (type_annotation->nullable) {
+                    codegen_writeln(ctx, "HmlValue %s = (%s.type == HML_VAL_NULL) ? %s : hml_validate_object_type(%s, \"%s\");",
+                                  converted, value, value, value, custom_name);
+                } else {
+                    codegen_writeln(ctx, "HmlValue %s = hml_validate_object_type(%s, \"%s\");",
+                                  converted, value, custom_name);
+                }
+                assigned = 1;
+            }
+        }
+    } else if (type_annotation && type_annotation->kind == TYPE_COMPOUND) {
+        codegen_writeln(ctx, "HmlValue %s = %s;", converted, value);
+        for (int i = 0; i < type_annotation->num_compound_types; i++) {
+            Type *constituent = type_annotation->compound_types[i];
+            if (constituent->kind == TYPE_CUSTOM_OBJECT && constituent->type_name) {
+                codegen_writeln(ctx, "%s = hml_validate_object_type(%s, \"%s\");",
+                              converted, converted, constituent->type_name);
+            }
+        }
+        assigned = 1;
+    } else if (type_annotation && type_annotation->kind == TYPE_ARRAY) {
+        Type *elem_type = type_annotation->element_type;
+        if (elem_type && elem_type->kind == TYPE_CUSTOM_OBJECT && elem_type->type_name) {
+            const char *elem_builtin =
+                is_user_defined_type_name(ctx->type_ctx, elem_type->type_name)
+                ? NULL : builtin_type_name_to_hml_val(elem_type->type_name);
+            if (elem_builtin) {
+                codegen_writeln(ctx, "HmlValue %s = hml_validate_typed_array(%s, %s);",
+                              converted, value, elem_builtin);
+            } else {
+                codegen_writeln(ctx, "HmlValue %s = hml_validate_typed_array_object(%s, \"%s\");",
+                              converted, value, elem_type->type_name);
+            }
+        } else {
+            const char *hml_type = elem_type ? type_kind_to_hml_val(elem_type->kind) : NULL;
+            if (!hml_type) hml_type = "HML_VAL_NULL";
+            codegen_writeln(ctx, "HmlValue %s = hml_validate_typed_array(%s, %s);",
+                          converted, value, hml_type);
+        }
+        assigned = 1;
+    } else if (type_annotation) {
+        const char *hml_type = type_kind_to_hml_val(type_annotation->kind);
+        if (hml_type) {
+            if (type_annotation->nullable) {
+                codegen_writeln(ctx, "HmlValue %s = (%s.type == HML_VAL_NULL) ? %s : hml_convert_to_type(%s, %s);",
+                              converted, value, value, value, hml_type);
+            } else {
+                codegen_writeln(ctx, "HmlValue %s = hml_convert_to_type(%s, %s);",
+                              converted, value, hml_type);
+            }
+            assigned = 1;
+        }
+    }
+
+    const char *final_val = assigned ? converted : value;
+    if (declare_const) {
+        codegen_writeln(ctx, "const HmlValue %s = %s;", target, final_val);
+    } else {
+        codegen_writeln(ctx, "%s = %s;", target, final_val);
+    }
+    free(converted);
+}
+
 // ========== JUMPS THROUGH TRY-FINALLY ==========
 
 // Determine whether the innermost try-finally context lies between the
@@ -457,7 +601,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             char *safe_name = codegen_sanitize_ident(stmt->as.const_stmt.name);
             if (stmt->as.const_stmt.value) {
                 char *value = codegen_expr(ctx, stmt->as.const_stmt.value);
-                codegen_writeln(ctx, "const HmlValue %s = %s;", safe_name, value);
+                codegen_emit_typed_init(ctx, safe_name, value, stmt->as.const_stmt.type_annotation, 1);
                 free(value);
             } else {
                 codegen_writeln(ctx, "const HmlValue %s = hml_val_null();", safe_name);
@@ -2070,52 +2214,33 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                     break;
                 }
             }
-            int next_value = 0;
+            // Evaluate enum variant values at runtime so expression values
+            // (e.g. `base + 5`, unary `-1`, etc.) auto-increment and register
+            // identically to the interpreter.
+            codegen_writeln(ctx, "{");
+            ctx->indent++;
+            codegen_writeln(ctx, "int32_t _enum_next = 0;");
+            codegen_writeln(ctx, "int32_t _enum_values_%s[%d];", raw_enum_name,
+                          stmt->as.enum_decl.num_variants > 0 ? stmt->as.enum_decl.num_variants : 1);
             for (int i = 0; i < stmt->as.enum_decl.num_variants; i++) {
                 char *variant_name = stmt->as.enum_decl.variant_names[i];
 
                 if (stmt->as.enum_decl.variant_values[i]) {
-                    // Explicit value - generate and use it
                     char *val = codegen_expr(ctx, stmt->as.enum_decl.variant_values[i]);
-                    codegen_writeln(ctx, "hml_object_set_field(%s, \"%s\", %s);",
-                                  enum_name, variant_name, val);
+                    codegen_writeln(ctx, "int32_t _ev_%d = hml_to_i32(%s);", i, val);
+                    codegen_writeln(ctx, "hml_object_set_field(%s, \"%s\", hml_val_i32(_ev_%d));",
+                                  enum_name, variant_name, i);
                     codegen_writeln(ctx, "hml_release(&%s);", val);
-
-                    // Extract numeric value for next_value calculation
-                    // For simplicity, assume explicit values are integer literals
-                    Expr *value_expr = stmt->as.enum_decl.variant_values[i];
-                    if (value_expr->type == EXPR_NUMBER && !value_expr->as.number.is_float) {
-                        variant_values[i] = (int)value_expr->as.number.int_value;
-                        next_value = variant_values[i] + 1;
-                    } else {
-                        // Non-literal value, use auto-increment
-                        variant_values[i] = next_value;
-                        next_value++;
-                    }
+                    codegen_writeln(ctx, "_enum_values_%s[%d] = _ev_%d;", raw_enum_name, i, i);
+                    codegen_writeln(ctx, "_enum_next = _ev_%d + 1;", i);
                     free(val);
                 } else {
-                    // Auto-incrementing value
-                    codegen_writeln(ctx, "hml_object_set_field(%s, \"%s\", hml_val_i32(%d));",
-                                  enum_name, variant_name, next_value);
-                    variant_values[i] = next_value;
-                    next_value++;
+                    codegen_writeln(ctx, "_enum_values_%s[%d] = _enum_next;", raw_enum_name, i);
+                    codegen_writeln(ctx, "hml_object_set_field(%s, \"%s\", hml_val_i32(_enum_next));",
+                                  enum_name, variant_name);
+                    codegen_writeln(ctx, "_enum_next++;");
                 }
             }
-
-            // Register the enum type with its valid variant values
-            codegen_writeln(ctx, "{");
-            ctx->indent++;
-            codegen_writeln(ctx, "static const int32_t _enum_values_%s[] = {", raw_enum_name);
-            ctx->indent++;
-            for (int i = 0; i < stmt->as.enum_decl.num_variants; i++) {
-                if (i < stmt->as.enum_decl.num_variants - 1) {
-                    codegen_writeln(ctx, "%d,", variant_values[i]);
-                } else {
-                    codegen_writeln(ctx, "%d", variant_values[i]);
-                }
-            }
-            ctx->indent--;
-            codegen_writeln(ctx, "};");
             codegen_writeln(ctx, "hml_register_enum(\"%s\", _enum_values_%s, %d);",
                           raw_enum_name, raw_enum_name, stmt->as.enum_decl.num_variants);
             ctx->indent--;
@@ -2337,7 +2462,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                             }
                         } else if (decl->type == STMT_CONST && decl->as.const_stmt.value) {
                             char *val = codegen_expr(ctx, decl->as.const_stmt.value);
-                            codegen_writeln(ctx, "%s = %s;", mangled, val);
+                            codegen_emit_typed_init(ctx, mangled, val, decl->as.const_stmt.type_annotation, 0);
                             free(val);
                         } else if (decl->type == STMT_EXTERN_FN) {
                             // Export extern function - assign wrapper function to module global
