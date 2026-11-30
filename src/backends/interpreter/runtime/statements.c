@@ -463,11 +463,15 @@ void eval_stmt(Stmt *stmt, Environment *env, ExecutionContext *ctx) {
                 String *str = iterable.as.as_string;
 
                 // Compute character length if not cached
-                if (str->char_length < 0) {
-                    str->char_length = utf8_count_codepoints(str->data, str->length);
+                int char_len = atomic_load_explicit(&str->char_length, memory_order_relaxed);
+                if (char_len < 0) {
+                    char_len = utf8_count_codepoints(str->data, str->length);
+                    atomic_store_explicit(&str->char_length, char_len, memory_order_relaxed);
                 }
 
-                for (int i = 0; i < str->char_length; i++) {
+                // Track running byte_pos for O(N) iteration instead of O(N^2) utf8_byte_offset()
+                int byte_pos = 0;
+                for (int i = 0; i < char_len; i++) {
                     // Create a FRESH iteration environment each iteration
                     Environment *iter_env = env_new(loop_env);
 
@@ -480,9 +484,10 @@ void eval_stmt(Stmt *stmt, Environment *env, ExecutionContext *ctx) {
                         }
                     }
 
-                    // Get the rune at position i
-                    int byte_pos = utf8_byte_offset(str->data, str->length, i);
+                    // Decode rune at current byte_pos and advance cursor in O(1)
                     uint32_t codepoint = utf8_decode_at(str->data, byte_pos);
+                    byte_pos += utf8_char_byte_length((unsigned char)str->data[byte_pos]);
+                    if (byte_pos > str->length) byte_pos = str->length;
 
                     env_define(iter_env, stmt->as.for_in.value_var, val_rune(codepoint), 0, ctx);
                     if (ctx->exception_state.is_throwing) {

@@ -847,8 +847,14 @@ HmlValue hml_string_rune_at(HmlValue str, HmlValue index) {
     HmlString *s = str.as.as_string;
     int32_t idx = hml_to_i32(index);
 
-    if (idx < 0 || idx >= hml_string_codepoint_length(s)) {
+    int char_len = hml_string_codepoint_length(s);
+    if (idx < 0 || idx >= char_len) {
         return hml_val_null();
+    }
+
+    // O(1) fast path for pure-ASCII strings (makes `for (let c in ascii_str)` O(N))
+    if (char_len == s->length) {
+        return hml_val_rune((uint32_t)(unsigned char)s->data[idx]);
     }
 
     // Same navigation as s[i] / char_at
