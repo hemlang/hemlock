@@ -170,8 +170,9 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
                         index, char_len);
             }
 
-            // O(1) fast path for pure-ASCII strings
-            if (char_len == str->length) {
+            // O(1) fast path for ASCII bytes (malformed high bytes with
+            // char_len == str->length must still decode to U+FFFD)
+            if (char_len == str->length && (unsigned char)str->data[index] < 0x80) {
                 return val_rune((uint32_t)(unsigned char)str->data[index]);
             }
 

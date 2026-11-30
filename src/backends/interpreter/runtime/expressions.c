@@ -529,8 +529,9 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return val_null();
                 }
 
-                // O(1) fast path for pure-ASCII strings
-                if (char_len == str->length) {
+                // O(1) fast path for ASCII bytes (malformed high bytes with
+                // char_len == str->length must still decode to U+FFFD)
+                if (char_len == str->length && (unsigned char)str->data[index] < 0x80) {
                     result = val_rune((uint32_t)(unsigned char)str->data[index]);
                 } else {
                     // Find byte offset of the i-th codepoint
