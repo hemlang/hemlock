@@ -10,6 +10,48 @@
 #include "codegen_internal.h"
 #include "codegen_expr_internal.h"
 
+// Check if an expression is side-effect-free for the purpose of borrowing a
+// receiver local variable (cannot reassign or free the borrowed variable).
+static int expr_is_pure_for_borrow(Expr *e) {
+    if (!e) return 1;
+    switch (e->type) {
+        case EXPR_NUMBER:
+        case EXPR_BOOL:
+        case EXPR_STRING:
+        case EXPR_RUNE:
+        case EXPR_NULL:
+        case EXPR_IDENT:
+            return 1;
+        case EXPR_UNARY:
+            return expr_is_pure_for_borrow(e->as.unary.operand);
+        case EXPR_BINARY:
+            return expr_is_pure_for_borrow(e->as.binary.left) &&
+                   expr_is_pure_for_borrow(e->as.binary.right);
+        case EXPR_TERNARY:
+            return expr_is_pure_for_borrow(e->as.ternary.condition) &&
+                   expr_is_pure_for_borrow(e->as.ternary.true_expr) &&
+                   expr_is_pure_for_borrow(e->as.ternary.false_expr);
+        case EXPR_GET_PROPERTY:
+            return expr_is_pure_for_borrow(e->as.get_property.object);
+        case EXPR_INDEX:
+            return expr_is_pure_for_borrow(e->as.index.object) &&
+                   expr_is_pure_for_borrow(e->as.index.index);
+        default:
+            return 0;
+    }
+}
+
+// Emit an expression, borrowing without retain/release if it is a plain
+// HmlValue identifier. Sets *out_borrowed = 1 if caller must NOT release.
+static char* codegen_expr_maybe_borrowed(CodegenContext *ctx, Expr *expr, int allow_borrow, int *out_borrowed) {
+    *out_borrowed = 0;
+    if (allow_borrow && expr && expr->type == EXPR_IDENT) {
+        char *tmp = codegen_temp(ctx);
+        return codegen_expr_ident_borrowed(ctx, expr, tmp, out_borrowed);
+    }
+    return codegen_expr(ctx, expr);
+}
+
 /*
  * Emit hml_closure_env_set with automatic boxing for unboxed variables.
  * When capturing an unboxed variable (e.g., int32_t loop counter), it must be
@@ -374,7 +416,8 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
         }
 
         case EXPR_GET_PROPERTY: {
-            char *obj = codegen_expr(ctx, expr->as.get_property.object);
+            int obj_borrowed = 0;
+            char *obj = codegen_expr_maybe_borrowed(ctx, expr->as.get_property.object, 1, &obj_borrowed);
 
             // Check for built-in properties like .length
             if (strcmp(expr->as.get_property.property, "length") == 0) {
@@ -481,19 +524,25 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 codegen_writeln(ctx, "HmlValue %s = hml_object_get_field_bound(%s, \"%s\");",
                               result, obj, expr->as.get_property.property);
             }
-            codegen_writeln(ctx, "hml_release(&%s);", obj);
+            if (!obj_borrowed) {
+                codegen_writeln(ctx, "hml_release(&%s);", obj);
+            }
             free(obj);
             break;
         }
 
         case EXPR_SET_PROPERTY: {
-            char *obj = codegen_expr(ctx, expr->as.set_property.object);
+            int obj_borrowed = 0;
+            int can_borrow = expr_is_pure_for_borrow(expr->as.set_property.value);
+            char *obj = codegen_expr_maybe_borrowed(ctx, expr->as.set_property.object, can_borrow, &obj_borrowed);
             char *value = codegen_expr(ctx, expr->as.set_property.value);
             codegen_writeln(ctx, "hml_object_set_field(%s, \"%s\", %s);",
                           obj, expr->as.set_property.property, value);
             codegen_writeln(ctx, "HmlValue %s = %s;", result, value);
             codegen_writeln(ctx, "hml_retain(&%s);", result);
-            codegen_writeln(ctx, "hml_release(&%s);", obj);
+            if (!obj_borrowed) {
+                codegen_writeln(ctx, "hml_release(&%s);", obj);
+            }
             // Release the RHS temp: codegen_expr returned `value` owned
             // (+1); hml_object_set_field() takes its OWN reference and
             // `result` above took an independent one, so without this
@@ -515,7 +564,9 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
             int idx_is_i32 = 0;
             int obj_is_array = 0;
 
-            char *obj = codegen_expr(ctx, expr->as.index.object);
+            int obj_borrowed = 0;
+            int can_borrow = expr_is_pure_for_borrow(expr->as.index.index);
+            char *obj = codegen_expr_maybe_borrowed(ctx, expr->as.index.object, can_borrow, &obj_borrowed);
             char *idx = codegen_expr(ctx, expr->as.index.index);
             codegen_writeln(ctx, "HmlValue %s;", result);
 
@@ -590,7 +641,9 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 codegen_writeln(ctx, "}");
             }
             // Use optimized release that skips primitives (index is often i32)
-            codegen_writeln(ctx, "hml_release_if_needed(&%s);", obj);
+            if (!obj_borrowed) {
+                codegen_writeln(ctx, "hml_release_if_needed(&%s);", obj);
+            }
             codegen_writeln(ctx, "hml_release_if_needed(&%s);", idx);
             free(obj);
             free(idx);
@@ -603,7 +656,10 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
             int idx_is_i32 = 0;
             int obj_is_array = 0;
 
-            char *obj = codegen_expr(ctx, expr->as.index_assign.object);
+            int obj_borrowed = 0;
+            int can_borrow = expr_is_pure_for_borrow(expr->as.index_assign.index) &&
+                             expr_is_pure_for_borrow(expr->as.index_assign.value);
+            char *obj = codegen_expr_maybe_borrowed(ctx, expr->as.index_assign.object, can_borrow, &obj_borrowed);
             char *idx = codegen_expr(ctx, expr->as.index_assign.index);
             char *value = codegen_expr(ctx, expr->as.index_assign.value);
 
@@ -735,7 +791,9 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
             // caller an independent owned reference.
             codegen_writeln(ctx, "HmlValue %s = %s;", result, value);
             codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
-            codegen_writeln(ctx, "hml_release_if_needed(&%s);", obj);
+            if (!obj_borrowed) {
+                codegen_writeln(ctx, "hml_release_if_needed(&%s);", obj);
+            }
             codegen_writeln(ctx, "hml_release_if_needed(&%s);", idx);
             // Release the RHS temp. codegen_expr returned it owned (+1);
             // every setter above (hml_object_set_field / array_set /

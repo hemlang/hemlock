@@ -15,6 +15,10 @@
 // Handle EXPR_IDENT - variable references and builtin constants/functions
 // Returns the temp variable name containing the result
 char* codegen_expr_ident(CodegenContext *ctx, Expr *expr, char *result);
+// Borrowed variant: when out_borrowed is non-NULL and the identifier resolves
+// to a plain HmlValue variable, omits hml_retain_if_needed() and sets *out_borrowed = 1
+// so the caller can skip the matching hml_release_if_needed().
+char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result, int *out_borrowed);
 
 // Handle EXPR_CALL - function calls, method calls, and builtin invocations
 // Returns the temp variable name containing the result

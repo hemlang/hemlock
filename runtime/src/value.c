@@ -583,33 +583,35 @@ HmlValue hml_val_socket(HmlSocket *sock) {
 void hml_retain_slow(HmlValue *val) {
     if (val == NULL) return;
 
+    // Incrementing an existing live reference only needs relaxed ordering;
+    // visibility of prior writes is established when the reference was obtained.
     switch (val->type) {
         case HML_VAL_STRING:
             if (val->as.as_string &&
-                atomic_load(&val->as.as_string->ref_count) < HML_REFCOUNT_IMMORTAL_MIN) {
-                atomic_fetch_add(&val->as.as_string->ref_count, 1);
+                atomic_load_explicit(&val->as.as_string->ref_count, memory_order_relaxed) < HML_REFCOUNT_IMMORTAL_MIN) {
+                atomic_fetch_add_explicit(&val->as.as_string->ref_count, 1, memory_order_relaxed);
             }
             break;
         case HML_VAL_BUFFER:
-            if (val->as.as_buffer) atomic_fetch_add(&val->as.as_buffer->ref_count, 1);
+            if (val->as.as_buffer) atomic_fetch_add_explicit(&val->as.as_buffer->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_ARRAY:
-            if (val->as.as_array) atomic_fetch_add(&val->as.as_array->ref_count, 1);
+            if (val->as.as_array) atomic_fetch_add_explicit(&val->as.as_array->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_OBJECT:
-            if (val->as.as_object) atomic_fetch_add(&val->as.as_object->ref_count, 1);
+            if (val->as.as_object) atomic_fetch_add_explicit(&val->as.as_object->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_FUNCTION:
-            if (val->as.as_function) atomic_fetch_add(&val->as.as_function->ref_count, 1);
+            if (val->as.as_function) atomic_fetch_add_explicit(&val->as.as_function->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_CHANNEL:
-            if (val->as.as_channel) atomic_fetch_add(&val->as.as_channel->ref_count, 1);
+            if (val->as.as_channel) atomic_fetch_add_explicit(&val->as.as_channel->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_TASK:
-            if (val->as.as_task) atomic_fetch_add(&val->as.as_task->ref_count, 1);
+            if (val->as.as_task) atomic_fetch_add_explicit(&val->as.as_task->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_SOCKET:
-            if (val->as.as_socket) atomic_fetch_add(&val->as.as_socket->ref_count, 1);
+            if (val->as.as_socket) atomic_fetch_add_explicit(&val->as.as_socket->ref_count, 1, memory_order_relaxed);
             break;
         default:
             break;  // Primitive types don't need reference counting
@@ -807,13 +809,15 @@ static void channel_free(HmlChannel *ch) {
 void hml_release_slow(HmlValue *val) {
     if (val == NULL) return;
 
+    // acq_rel ensures all prior accesses on other threads happen-before the
+    // final thread runs the destructor (standard Arc/shared_ptr ordering).
     switch (val->type) {
         case HML_VAL_STRING:
             if (val->as.as_string) {
                 // Frozen (immortal pool) strings: never decrement, never free.
                 // Checked before the atomic sub so the count can't underflow.
-                if (atomic_load(&val->as.as_string->ref_count) < HML_REFCOUNT_IMMORTAL_MIN) {
-                    if (atomic_fetch_sub(&val->as.as_string->ref_count, 1) <= 1) {
+                if (atomic_load_explicit(&val->as.as_string->ref_count, memory_order_relaxed) < HML_REFCOUNT_IMMORTAL_MIN) {
+                    if (atomic_fetch_sub_explicit(&val->as.as_string->ref_count, 1, memory_order_acq_rel) <= 1) {
                         string_free(val->as.as_string);
                     }
                 }
@@ -822,7 +826,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_BUFFER:
             if (val->as.as_buffer) {
-                if (atomic_fetch_sub(&val->as.as_buffer->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_buffer->ref_count, 1, memory_order_acq_rel) <= 1) {
                     buffer_free(val->as.as_buffer);
                 }
                 val->as.as_buffer = NULL;
@@ -830,7 +834,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_ARRAY:
             if (val->as.as_array) {
-                if (atomic_fetch_sub(&val->as.as_array->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_array->ref_count, 1, memory_order_acq_rel) <= 1) {
                     array_free(val->as.as_array);
                 }
                 val->as.as_array = NULL;
@@ -838,7 +842,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_OBJECT:
             if (val->as.as_object) {
-                if (atomic_fetch_sub(&val->as.as_object->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_object->ref_count, 1, memory_order_acq_rel) <= 1) {
                     object_free(val->as.as_object);
                 }
                 val->as.as_object = NULL;
@@ -846,7 +850,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_FUNCTION:
             if (val->as.as_function) {
-                if (atomic_fetch_sub(&val->as.as_function->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_function->ref_count, 1, memory_order_acq_rel) <= 1) {
                     function_free(val->as.as_function);
                 }
                 val->as.as_function = NULL;
@@ -854,7 +858,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_TASK:
             if (val->as.as_task) {
-                if (atomic_fetch_sub(&val->as.as_task->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_task->ref_count, 1, memory_order_acq_rel) <= 1) {
                     task_free(val->as.as_task);
                 }
                 val->as.as_task = NULL;
@@ -862,7 +866,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_CHANNEL:
             if (val->as.as_channel) {
-                if (atomic_fetch_sub(&val->as.as_channel->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_channel->ref_count, 1, memory_order_acq_rel) <= 1) {
                     channel_free(val->as.as_channel);
                 }
                 val->as.as_channel = NULL;
@@ -870,7 +874,7 @@ void hml_release_slow(HmlValue *val) {
             break;
         case HML_VAL_SOCKET:
             if (val->as.as_socket) {
-                if (atomic_fetch_sub(&val->as.as_socket->ref_count, 1) <= 1) {
+                if (atomic_fetch_sub_explicit(&val->as.as_socket->ref_count, 1, memory_order_acq_rel) <= 1) {
                     // Defined in builtins_socket.c (stubbed on WASM): closes
                     // the fd if still open and frees the handle struct.
                     extern void hml_socket_destroy(HmlSocket *sock);
