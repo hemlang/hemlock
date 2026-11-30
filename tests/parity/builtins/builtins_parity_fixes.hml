@@ -1,0 +1,39 @@
+// Parity tests for concurrency, pointer arithmetic, and string method edge cases
+
+// 1. detach(async_fn) with 0 extra arguments
+let dch = channel(1);
+async fn detached_worker() {
+    dch.send(99);
+}
+detach(detached_worker);
+print("detach_fn:", dch.recv());
+
+// 2. 0-argument channel() (unbuffered channel)
+let uch = channel();
+async fn unbuf_sender(c) {
+    c.send(42);
+}
+let t = spawn(unbuf_sender, uch);
+print("channel0:", uch.recv());
+join(t);
+
+// 3. Pointer arithmetic: commutative int + ptr and rejecting ptr + float
+fn add_dyn(a, b) { return a + b; }
+let p = alloc(16);
+let q = add_dyn(4, p);
+print("int_plus_ptr:", q == p + 4);
+try {
+    let bad = add_dyn(p, 1.5);
+    print("ptr_plus_float: ALLOWED");
+} catch (e) {
+    print("ptr_plus_float: caught");
+}
+free(p);
+
+// 4. String replace("", new) and repeat(negative)
+print("replace_empty:", "hello".replace("", "X"));
+try {
+    print("repeat_neg:", "ab".repeat(-2));
+} catch (e) {
+    print("repeat_neg: caught");
+}

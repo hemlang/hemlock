@@ -506,7 +506,10 @@ HmlValue hml_string_repeat(HmlValue str, HmlValue count) {
     }
     HmlString *s = str.as.as_string;
     int32_t n = hml_to_i32(count);
-    if (n <= 0) return hml_val_string("");
+    if (n < 0) {
+        hml_runtime_error("repeat() count cannot be negative");
+    }
+    if (n == 0) return hml_val_string("");
 
     // Check for integer overflow: new_len = s->length * n
     // Use size_t for safe multiplication

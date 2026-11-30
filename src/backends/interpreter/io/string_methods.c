@@ -321,6 +321,11 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
             String *old = args[0].as.as_string;
             String *new = args[1].as.as_string;
 
+            // Empty search string is a no-op (parity with replace_all and compiler runtime)
+            if (old->length == 0) {
+                return val_string(str->data);
+            }
+
             // Find first occurrence
             int pos = -1;
             for (int i = 0; i <= str->length - old->length; i++) {
@@ -364,6 +369,11 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
 
             String *old = args[0].as.as_string;
             String *new = args[1].as.as_string;
+
+            // Empty search string is a no-op (parity with replace_all and compiler runtime)
+            if (old->length == 0) {
+                return val_string(str->data);
+            }
 
             if (old->length == 0) {
                 return val_string(str->data);  // Cannot replace empty string

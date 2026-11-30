@@ -303,7 +303,7 @@ static int hml_http_callback(struct lws *wsi, enum lws_callback_reasons reason,
                         char ct_line[256];
                         int ctn = snprintf(ct_line, sizeof(ct_line),
                                            "Content-Type: %s\r\n", ct);
-                        if (ctn > 0 && (end - *p) >= ctn) {
+                        if (ctn > 0 && (size_t)ctn < sizeof(ct_line) && (end - *p) >= ctn) {
                             memcpy(*p, ct_line, (size_t)ctn);
                             *p += ctn;
                         }
@@ -312,7 +312,7 @@ static int hml_http_callback(struct lws *wsi, enum lws_callback_reasons reason,
                     int cln = snprintf(cl_line, sizeof(cl_line),
                                        "Content-Length: %zu\r\n",
                                        resp->post_body_len);
-                    if (cln > 0 && (end - *p) >= cln) {
+                    if (cln > 0 && (size_t)cln < sizeof(cl_line) && (end - *p) >= cln) {
                         memcpy(*p, cl_line, (size_t)cln);
                         *p += cln;
                     }
@@ -475,6 +475,7 @@ static int hml_parse_url(const char *url, char *host, int *port, char *path, int
             strncpy(host, rest, host_len);
             host[host_len] = '\0';
             *port = atoi(colon + 1);
+            if (*port < 1 || *port > 65535) return -1;
             if (slash) {
                 strncpy(path, slash, 511);
                 path[511] = '\0';
@@ -501,6 +502,7 @@ static int hml_parse_url(const char *url, char *host, int *port, char *path, int
             strncpy(host, rest, host_len);
             host[host_len] = '\0';
             *port = atoi(colon + 1);
+            if (*port < 1 || *port > 65535) return -1;
             if (slash) {
                 strncpy(path, slash, 511);
                 path[511] = '\0';
@@ -523,6 +525,13 @@ static int hml_parse_url(const char *url, char *host, int *port, char *path, int
     return 0;
 }
 
+// Helper: validate that an HTTP header/value does not contain CR/LF (prevents header injection)
+static void hml_validate_no_crlf(const char *s, const char *what) {
+    if (s && (strchr(s, '\r') != NULL || strchr(s, '\n') != NULL)) {
+        hml_runtime_error("Invalid HTTP %s: CR/LF characters are not allowed", what);
+    }
+}
+
 // Helper: parse a Hemlock array of strings into C header strings stored in resp
 static void hml_parse_headers_into_resp(hml_http_response_t *resp, HmlValue headers_val) {
     if (headers_val.type != HML_VAL_ARRAY || !headers_val.as.as_array) return;
@@ -536,6 +545,7 @@ static void hml_parse_headers_into_resp(hml_http_response_t *resp, HmlValue head
     for (int i = 0; i < arr->length; i++) {
         HmlValue item = arr->elements[i];
         if (item.type == HML_VAL_STRING && item.as.as_string && item.as.as_string->data) {
+            hml_validate_no_crlf(item.as.as_string->data, "header");
             resp->custom_headers[count] = strdup(item.as.as_string->data);
             if (resp->custom_headers[count]) count++;
         }
@@ -774,6 +784,7 @@ static HmlValue hml_lws_http_perform(const char *method,
     resp->body[0] = '\0';
 
     if (post_body && (force_body || strlen(post_body) > 0)) {
+        hml_validate_no_crlf(content_type, "Content-Type");
         if (hml_attach_request_body(resp, post_body, content_type) < 0) {
             hml_lws_response_destroy(resp);
             hml_runtime_error("Failed to attach request body");
@@ -2125,6 +2136,7 @@ static int hml_parse_ws_url(const char *url, char *host, int *port, char *path, 
             strncpy(host, rest, host_len);
             host[host_len] = '\0';
             *port = atoi(colon + 1);
+            if (*port < 1 || *port > 65535) return -1;
             if (slash) {
                 strncpy(path, slash, 511);
                 path[511] = '\0';
@@ -2151,6 +2163,7 @@ static int hml_parse_ws_url(const char *url, char *host, int *port, char *path, 
             strncpy(host, rest, host_len);
             host[host_len] = '\0';
             *port = atoi(colon + 1);
+            if (*port < 1 || *port > 65535) return -1;
             if (slash) {
                 strncpy(path, slash, 511);
                 path[511] = '\0';

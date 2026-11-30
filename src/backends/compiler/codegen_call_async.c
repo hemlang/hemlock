@@ -107,12 +107,23 @@ int codegen_call_async(CodegenContext *ctx, Expr *expr, char *result,
     // detach(fn, args...) - spawn and immediately detach (fire-and-forget)
     if (strcmp(func_name, "detach") == 0 && num_args >= 1) {
         if (num_args == 1) {
-            // detach(task) - existing behavior
-            char *task_val = codegen_expr(ctx, call_args[0]);
-            codegen_writeln(ctx, "hml_detach(%s);", task_val);
-            codegen_writeln(ctx, "hml_release(&%s);", task_val);
+            // detach(task) or detach(async_fn) with 0 extra args (parity with interpreter)
+            char *arg0 = codegen_expr(ctx, call_args[0]);
+            int task_counter = ctx->temp_counter++;
+            codegen_writeln(ctx, "if (%s.type == HML_VAL_FUNCTION) {", arg0);
+            ctx->indent++;
+            codegen_writeln(ctx, "HmlValue _detach_task%d = hml_spawn(%s, NULL, 0);", task_counter, arg0);
+            codegen_writeln(ctx, "hml_detach(_detach_task%d);", task_counter);
+            codegen_writeln(ctx, "hml_release(&_detach_task%d);", task_counter);
+            ctx->indent--;
+            codegen_writeln(ctx, "} else {");
+            ctx->indent++;
+            codegen_writeln(ctx, "hml_detach(%s);", arg0);
+            ctx->indent--;
+            codegen_writeln(ctx, "}");
+            codegen_writeln(ctx, "hml_release(&%s);", arg0);
             codegen_writeln(ctx, "HmlValue %s = hml_val_null();", result);
-            free(task_val);
+            free(arg0);
         } else {
             // detach(fn, args...) - spawn and detach
             char *fn_val = codegen_expr(ctx, call_args[0]);
@@ -150,8 +161,12 @@ int codegen_call_async(CodegenContext *ctx, Expr *expr, char *result,
         return 1;
     }
 
-    // Handle channel builtin
-    if (strcmp(func_name, "channel") == 0 && num_args == 1) {
+    // Handle channel builtin: channel() (unbuffered) or channel(capacity)
+    if (strcmp(func_name, "channel") == 0 && (num_args == 0 || num_args == 1)) {
+        if (num_args == 0) {
+            codegen_writeln(ctx, "HmlValue %s = hml_channel(0);", result);
+            return 1;
+        }
         char *cap = codegen_expr(ctx, call_args[0]);
         // Validate the capacity like the interpreter: only i32/u32 accepted,
         // must be non-negative. Reading .as.as_i32 unchecked reinterpreted
