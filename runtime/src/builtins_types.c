@@ -9,41 +9,23 @@
 #include "hemlock_alloc.h"
 #include "builtins_internal.h"
 #include <limits.h>
+#include <pthread.h>
 
 // ========== TYPE DEFINITIONS (DUCK TYPING) ==========
 
-// Type registry
-static HmlTypeDef *g_type_registry = NULL;
+// Type registry: store heap-allocated HmlTypeDef* pointers so reallocating the
+// pointer table never invalidates HmlTypeDef* returned to concurrent readers.
+static HmlTypeDef **g_type_registry = NULL;
 static int g_type_count = 0;
 static int g_type_capacity = 0;
+static pthread_rwlock_t g_type_registry_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 void hml_register_type(const char *name, HmlTypeField *fields, int num_fields) {
-    // Initialize registry if needed
-    if (g_type_registry == NULL) {
-        g_type_capacity = 16;
-        g_type_registry = hml_xmalloc(sizeof(HmlTypeDef) * g_type_capacity);
-    }
-
-    // Grow if needed
-    if (g_type_count >= g_type_capacity) {
-        // SECURITY: Check for integer overflow before doubling capacity
-        if (g_type_capacity > INT_MAX / 2) {
-            hml_runtime_error("Type registry capacity overflow");
-        }
-        int new_capacity = g_type_capacity * 2;
-        HmlTypeDef *new_registry = realloc(g_type_registry, sizeof(HmlTypeDef) * (size_t)new_capacity);
-        if (!new_registry) {
-            hml_runtime_error("Out of memory expanding type registry");
-        }
-        g_type_registry = new_registry;
-        g_type_capacity = new_capacity;
-    }
-
-    // Add type definition
-    HmlTypeDef *type = &g_type_registry[g_type_count++];
+    // Allocate and populate the new HmlTypeDef before taking the write lock
+    HmlTypeDef *type = hml_xmalloc(sizeof(HmlTypeDef));
     type->name = hml_xstrdup(name);
     type->num_fields = num_fields;
-    type->fields = hml_xmalloc(sizeof(HmlTypeField) * num_fields);
+    type->fields = num_fields > 0 ? hml_xmalloc(sizeof(HmlTypeField) * (size_t)num_fields) : NULL;
 
     for (int i = 0; i < num_fields; i++) {
         type->fields[i].name = hml_xstrdup(fields[i].name);
@@ -52,15 +34,44 @@ void hml_register_type(const char *name, HmlTypeField *fields, int num_fields) {
         type->fields[i].default_value = fields[i].default_value;
         hml_retain(&type->fields[i].default_value);
     }
+
+    pthread_rwlock_wrlock(&g_type_registry_lock);
+
+    if (g_type_registry == NULL) {
+        g_type_capacity = 16;
+        g_type_registry = hml_xmalloc(sizeof(HmlTypeDef *) * (size_t)g_type_capacity);
+    }
+
+    if (g_type_count >= g_type_capacity) {
+        if (g_type_capacity > INT_MAX / 2) {
+            pthread_rwlock_unlock(&g_type_registry_lock);
+            hml_runtime_error("Type registry capacity overflow");
+        }
+        int new_capacity = g_type_capacity * 2;
+        HmlTypeDef **new_registry = realloc(g_type_registry, sizeof(HmlTypeDef *) * (size_t)new_capacity);
+        if (!new_registry) {
+            pthread_rwlock_unlock(&g_type_registry_lock);
+            hml_runtime_error("Out of memory expanding type registry");
+        }
+        g_type_registry = new_registry;
+        g_type_capacity = new_capacity;
+    }
+
+    g_type_registry[g_type_count++] = type;
+    pthread_rwlock_unlock(&g_type_registry_lock);
 }
 
 HmlTypeDef* hml_lookup_type(const char *name) {
-    for (int i = 0; i < g_type_count; i++) {
-        if (strcmp(g_type_registry[i].name, name) == 0) {
-            return &g_type_registry[i];
+    pthread_rwlock_rdlock(&g_type_registry_lock);
+    HmlTypeDef *found = NULL;
+    for (int i = g_type_count - 1; i >= 0; i--) {
+        if (strcmp(g_type_registry[i]->name, name) == 0) {
+            found = g_type_registry[i];
+            break;
         }
     }
-    return NULL;
+    pthread_rwlock_unlock(&g_type_registry_lock);
+    return found;
 }
 
 HmlValue hml_validate_object_type(HmlValue obj, const char *type_name) {
@@ -147,43 +158,56 @@ typedef struct {
 
 static HmlEnumDef g_enum_registry[256];
 static int g_enum_count = 0;
+static pthread_rwlock_t g_enum_registry_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 void hml_register_enum(const char *name, const int32_t *variant_values, int num_variants) {
-    if (g_enum_count >= 256) {
-        fprintf(stderr, "Error: Too many enum types registered\n");
-        exit(1);
+    int32_t *copy = hml_xmalloc(sizeof(int32_t) * (size_t)(num_variants > 0 ? num_variants : 1));
+    if (num_variants > 0) {
+        memcpy(copy, variant_values, sizeof(int32_t) * (size_t)num_variants);
     }
+
+    pthread_rwlock_wrlock(&g_enum_registry_lock);
 
     // Check if already registered (update if so)
     for (int i = 0; i < g_enum_count; i++) {
         if (strcmp(g_enum_registry[i].name, name) == 0) {
-            // Update existing
             free(g_enum_registry[i].variant_values);
-            g_enum_registry[i].variant_values = hml_xmalloc(sizeof(int32_t) * num_variants);
-            memcpy(g_enum_registry[i].variant_values, variant_values, sizeof(int32_t) * num_variants);
+            g_enum_registry[i].variant_values = copy;
             g_enum_registry[i].num_variants = num_variants;
+            pthread_rwlock_unlock(&g_enum_registry_lock);
             return;
         }
     }
 
+    if (g_enum_count >= 256) {
+        pthread_rwlock_unlock(&g_enum_registry_lock);
+        free(copy);
+        fprintf(stderr, "Error: Too many enum types registered\n");
+        exit(1);
+    }
+
     // Register new
     g_enum_registry[g_enum_count].name = hml_xstrdup(name);
-    g_enum_registry[g_enum_count].variant_values = hml_xmalloc(sizeof(int32_t) * num_variants);
-    memcpy(g_enum_registry[g_enum_count].variant_values, variant_values, sizeof(int32_t) * num_variants);
+    g_enum_registry[g_enum_count].variant_values = copy;
     g_enum_registry[g_enum_count].num_variants = num_variants;
     g_enum_count++;
+    pthread_rwlock_unlock(&g_enum_registry_lock);
 }
 
 const int32_t* hml_lookup_enum(const char *name, int *num_variants) {
+    pthread_rwlock_rdlock(&g_enum_registry_lock);
+    const int32_t *res = NULL;
     for (int i = 0; i < g_enum_count; i++) {
         if (strcmp(g_enum_registry[i].name, name) == 0) {
             if (num_variants) {
                 *num_variants = g_enum_registry[i].num_variants;
             }
-            return g_enum_registry[i].variant_values;
+            res = g_enum_registry[i].variant_values;
+            break;
         }
     }
-    return NULL;
+    pthread_rwlock_unlock(&g_enum_registry_lock);
+    return res;
 }
 
 HmlValue hml_validate_enum_value(HmlValue val, const char *enum_name) {
@@ -192,20 +216,31 @@ HmlValue hml_validate_enum_value(HmlValue val, const char *enum_name) {
         hml_runtime_error("Expected enum value (i32) for type '%s'", enum_name);
     }
 
-    int num_variants = 0;
-    const int32_t *variant_values = hml_lookup_enum(enum_name, &num_variants);
+    int32_t value = val.as.as_i32;
+    int found_enum = 0;
+    int valid = 0;
 
-    if (!variant_values) {
+    pthread_rwlock_rdlock(&g_enum_registry_lock);
+    for (int i = 0; i < g_enum_count; i++) {
+        if (strcmp(g_enum_registry[i].name, enum_name) == 0) {
+            found_enum = 1;
+            for (int j = 0; j < g_enum_registry[i].num_variants; j++) {
+                if (g_enum_registry[i].variant_values[j] == value) {
+                    valid = 1;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    pthread_rwlock_unlock(&g_enum_registry_lock);
+
+    if (!found_enum) {
         fprintf(stderr, "Runtime error: Unknown enum type '%s'\n", enum_name);
         exit(1);
     }
-
-    // Check if value is one of the valid variants
-    int32_t value = val.as.as_i32;
-    for (int i = 0; i < num_variants; i++) {
-        if (variant_values[i] == value) {
-            return val;  // Valid variant
-        }
+    if (valid) {
+        return val;
     }
 
     hml_runtime_error("Value %d is not a valid variant of enum '%s'", value, enum_name);

@@ -72,26 +72,25 @@ Value builtin_signal(Value *args, int num_args, ExecutionContext *ctx) {
     Function *prev_handler = signal_handlers[signum];
     Value prev_val = prev_handler ? val_function(prev_handler) : val_null();
 
-    // Retain prev_val BEFORE we release it from signal_handlers
-    // This keeps it alive for the caller
+    // Retain prev_val for caller before any table update
     if (prev_handler) {
         function_retain(prev_handler);
     }
 
-    // Update handler table with proper refcounting
-    if (prev_handler) {
-        function_release(prev_handler);  // Release old handler from signal_handlers
-    }
-    signal_handlers[signum] = new_handler;
     if (new_handler) {
-        function_retain(new_handler);  // Retain new handler in signal_handlers
+        // Retain and publish new handler BEFORE installing OS disposition
+        function_retain(new_handler);
+        signal_handlers[signum] = new_handler;
     }
 
     // Install C signal handler or reset to default
 #ifdef _WIN32
-    // Windows has no sigaction; the C runtime's signal() covers the
-    // small set of signals it supports (SIGINT, SIGTERM, SIGABRT, ...)
     if (signal(signum, new_handler != NULL ? hemlock_signal_handler : SIG_DFL) == SIG_ERR) {
+        if (new_handler) {
+            signal_handlers[signum] = prev_handler;
+            function_release(new_handler);
+        }
+        if (prev_handler) function_release(prev_handler);
         runtime_error(ctx, "signal() failed to %s handler for signal %d: %s",
                       new_handler != NULL ? "install" : "reset", signum, strerror(errno));
         return val_null();
@@ -101,23 +100,32 @@ Value builtin_signal(Value *args, int num_args, ExecutionContext *ctx) {
         struct sigaction sa;
         sa.sa_handler = hemlock_signal_handler;
         sigemptyset(&sa.sa_mask);
-        sa.sa_flags = SA_RESTART;  // Restart syscalls if possible
+        sa.sa_flags = SA_RESTART;
         if (sigaction(signum, &sa, NULL) != 0) {
+            signal_handlers[signum] = prev_handler;
+            function_release(new_handler);
+            if (prev_handler) function_release(prev_handler);
             runtime_error(ctx, "signal() failed to install handler for signal %d: %s", signum, strerror(errno));
             return val_null();
         }
     } else {
-        // Reset to default handler
         struct sigaction sa;
         sa.sa_handler = SIG_DFL;
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = 0;
         if (sigaction(signum, &sa, NULL) != 0) {
+            if (prev_handler) function_release(prev_handler);
             runtime_error(ctx, "signal() failed to reset handler for signal %d: %s", signum, strerror(errno));
             return val_null();
         }
+        signal_handlers[signum] = NULL;
     }
 #endif
+
+    // Release previous table reference only after sigaction() has switched away
+    if (prev_handler) {
+        function_release(prev_handler);
+    }
 
     return prev_val;
 }

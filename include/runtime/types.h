@@ -50,7 +50,7 @@ typedef Value (*BuiltinFn)(Value *args, int num_args, ExecutionContext *ctx);
 typedef struct {
     char *data;          // UTF-8 encoded bytes
     int length;          // Length in bytes (for backward compatibility, renamed to byte_length conceptually)
-    int char_length;     // Length in Unicode codepoints (cached, -1 if unknown)
+    _Atomic int char_length; // Length in Unicode codepoints (cached, -1 if unknown; atomic for concurrent reads)
     int capacity;        // Allocated capacity in bytes
     int ref_count;       // Reference count for memory management
 } String;

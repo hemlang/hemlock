@@ -446,6 +446,7 @@ HmlValue hml_ffi_call(void *func_ptr, HmlValue *args, int num_args, HmlFFIType *
 
 // Global struct registry
 static HmlFFIStructType *g_ffi_struct_registry = NULL;
+static pthread_rwlock_t g_ffi_struct_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 // Get ffi_type for an HmlFFIType (helper for struct field types)
 static ffi_type* hml_ffi_type_to_ffi_internal(HmlFFIType type) {
@@ -489,13 +490,16 @@ static size_t hml_ffi_type_size_internal(HmlFFIType type) {
 // Lookup a registered struct type by name
 HmlFFIStructType* hml_ffi_lookup_struct(const char *name) {
     if (!name) return NULL;
+    pthread_rwlock_rdlock(&g_ffi_struct_lock);
     HmlFFIStructType *st = g_ffi_struct_registry;
     while (st) {
         if (strcmp(st->name, name) == 0) {
+            pthread_rwlock_unlock(&g_ffi_struct_lock);
             return st;
         }
         st = st->next;
     }
+    pthread_rwlock_unlock(&g_ffi_struct_lock);
     return NULL;
 }
 
@@ -594,9 +598,25 @@ HmlFFIStructType* hml_ffi_register_struct(const char *name, const char **field_n
         offset += st->fields[i].size;
     }
 
-    // Add to registry
+    // Add to registry under write lock (double-check in case another thread raced)
+    pthread_rwlock_wrlock(&g_ffi_struct_lock);
+    for (HmlFFIStructType *cur = g_ffi_struct_registry; cur; cur = cur->next) {
+        if (strcmp(cur->name, name) == 0) {
+            pthread_rwlock_unlock(&g_ffi_struct_lock);
+            for (int i = 0; i < num_fields; i++) {
+                free((void*)st->fields[i].name);
+            }
+            free(ffi_field_types);
+            free(struct_ffi_type);
+            free(st->fields);
+            free((void*)st->name);
+            free(st);
+            return cur;
+        }
+    }
     st->next = g_ffi_struct_registry;
     g_ffi_struct_registry = st;
+    pthread_rwlock_unlock(&g_ffi_struct_lock);
 
     return st;
 }
