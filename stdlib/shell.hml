@@ -20,7 +20,11 @@ export fn escape(s: string): string {
 	while (i < s.length) {
 		let ch = s.char_at(i);
 		// Characters that need escaping in shell
-		if (ch == '\\' || ch == '"' || ch == '\'' || ch == '`' || ch == '$' || ch == '!' || ch == '*' || ch ==
+		if (ch == '\n') {
+			// A backslash before newline is a POSIX line continuation (dropped);
+			// single-quote the newline so the shell preserves it literally.
+			result = result + "'\n'";
+		} else if (ch == '\\' || ch == '"' || ch == '\'' || ch == '`' || ch == '$' || ch == '!' || ch == '*' || ch ==
 			'?' ||
 			ch == '[' ||
 			ch == ']' ||
@@ -35,7 +39,7 @@ export fn escape(s: string): string {
 			ch == '>' ||
 			ch == ' ' ||
 			ch == '\t' ||
-			ch == '\n' ||
+			ch == '\r' ||
 			ch == '#' ||
 			ch == '~') {
 			result = result + "\\" + ch;

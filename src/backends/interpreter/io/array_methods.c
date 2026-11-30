@@ -984,10 +984,23 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
             for (int i = 0; i < arr->length; i++) {
                 parts[i] = value_to_string(arr->elements[i]);
                 part_lens[i] = parts[i] ? strlen(parts[i]) : 0;
-                total_len += part_lens[i];
+                size_t add = part_lens[i];
                 if (i < arr->length - 1) {
-                    total_len += delim->length;
+                    if (add > (size_t)(INT_MAX - 1) - (size_t)delim->length) {
+                        for (int k = 0; k <= i; k++) free(parts[k]);
+                        free(parts);
+                        free(part_lens);
+                        return throw_runtime_error(ctx, "join() result string too large");
+                    }
+                    add += (size_t)delim->length;
                 }
+                if (total_len > (size_t)(INT_MAX - 1) - add) {
+                    for (int k = 0; k <= i; k++) free(parts[k]);
+                    free(parts);
+                    free(part_lens);
+                    return throw_runtime_error(ctx, "join() result string too large");
+                }
+                total_len += add;
             }
 
             char *result = malloc(total_len + 1);

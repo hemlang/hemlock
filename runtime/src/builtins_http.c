@@ -72,10 +72,9 @@ static void hml_lws_configure_macos_ca_file(void) {
 // an explicit filepath).
 static void hml_lws_configure_options(struct lws_context_creation_info *info, int ssl) {
     (void)ssl;
-    static int ssl_global_init_done = 0;
-    if (!ssl_global_init_done) {
+    static _Atomic int ssl_global_init_done = 0;
+    if (atomic_exchange_explicit(&ssl_global_init_done, 1, memory_order_acq_rel) == 0) {
         info->options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-        ssl_global_init_done = 1;
     } else {
         info->options = 0;
     }
