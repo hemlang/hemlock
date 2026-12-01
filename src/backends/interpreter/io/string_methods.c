@@ -158,14 +158,22 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
             }
 
             // Compute character length if not cached
-            if (str->char_length < 0) {
-                str->char_length = utf8_count_codepoints(str->data, str->length);
+            int char_len = atomic_load_explicit(&str->char_length, memory_order_relaxed);
+            if (char_len < 0) {
+                char_len = utf8_count_codepoints(str->data, str->length);
+                atomic_store_explicit(&str->char_length, char_len, memory_order_relaxed);
             }
 
             int32_t index = value_to_int(args[0]);
-            if (index < 0 || index >= str->char_length) {
+            if (index < 0 || index >= char_len) {
                 return throw_runtime_error(ctx, "char_at() index %d out of bounds (length=%d)",
-                        index, str->char_length);
+                        index, char_len);
+            }
+
+            // O(1) fast path for ASCII bytes (malformed high bytes with
+            // char_len == str->length must still decode to U+FFFD)
+            if (char_len == str->length && (unsigned char)str->data[index] < 0x80) {
+                return val_rune((uint32_t)(unsigned char)str->data[index]);
             }
 
             // Find byte offset and decode codepoint
@@ -470,31 +478,39 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
             }
 
             // Compute character length if not cached
-            if (str->char_length < 0) {
-                str->char_length = utf8_count_codepoints(str->data, str->length);
+            int char_len = atomic_load_explicit(&str->char_length, memory_order_relaxed);
+            if (char_len < 0) {
+                char_len = utf8_count_codepoints(str->data, str->length);
+                atomic_store_explicit(&str->char_length, char_len, memory_order_relaxed);
             }
 
             int32_t start = value_to_int(args[0]);
 
             // Clamp bounds to valid range
             if (start < 0) start = 0;
-            if (start >= str->char_length) {
+            if (start >= char_len) {
                 // Start beyond string length - return empty string
                 return val_string("");
             }
 
             int32_t char_length = (num_args == 2) ? value_to_int(args[1])
-                                                  : str->char_length - start;
+                                                  : char_len - start;
             if (char_length < 0) char_length = 0;
 
             // Clamp length to available characters
-            if (char_length > str->char_length - start) {
-                char_length = str->char_length - start;
+            if (char_length > char_len - start) {
+                char_length = char_len - start;
             }
 
-            // Convert codepoint positions to byte offsets
-            int start_byte = utf8_byte_offset(str->data, str->length, start);
-            int end_byte = utf8_byte_offset(str->data, str->length, start + char_length);
+            // Convert codepoint positions to byte offsets (O(1) for ASCII)
+            int start_byte, end_byte;
+            if (char_len == str->length) {
+                start_byte = start;
+                end_byte = start + char_length;
+            } else {
+                start_byte = utf8_byte_offset(str->data, str->length, start);
+                end_byte = start_byte + utf8_byte_offset(str->data + start_byte, str->length - start_byte, char_length);
+            }
             int byte_length = end_byte - start_byte;
 
             // Create new string
@@ -517,22 +533,30 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
             }
 
             // Compute character length if not cached
-            if (str->char_length < 0) {
-                str->char_length = utf8_count_codepoints(str->data, str->length);
+            int char_len = atomic_load_explicit(&str->char_length, memory_order_relaxed);
+            if (char_len < 0) {
+                char_len = utf8_count_codepoints(str->data, str->length);
+                atomic_store_explicit(&str->char_length, char_len, memory_order_relaxed);
             }
 
             int32_t start = value_to_int(args[0]);
-            int32_t end = (num_args == 2) ? value_to_int(args[1]) : str->char_length;
+            int32_t end = (num_args == 2) ? value_to_int(args[1]) : char_len;
 
             // Clamp bounds to valid range (Python/JS/Rust behavior)
             if (start < 0) start = 0;
-            if (start > str->char_length) start = str->char_length;
+            if (start > char_len) start = char_len;
             if (end < start) end = start;  // Empty slice if end < start
-            if (end > str->char_length) end = str->char_length;
+            if (end > char_len) end = char_len;
 
-            // Convert codepoint positions to byte offsets
-            int start_byte = utf8_byte_offset(str->data, str->length, start);
-            int end_byte = utf8_byte_offset(str->data, str->length, end);
+            // Convert codepoint positions to byte offsets (O(1) for ASCII)
+            int start_byte, end_byte;
+            if (char_len == str->length) {
+                start_byte = start;
+                end_byte = end;
+            } else {
+                start_byte = utf8_byte_offset(str->data, str->length, start);
+                end_byte = start_byte + utf8_byte_offset(str->data + start_byte, str->length - start_byte, end - start);
+            }
             int byte_length = end_byte - start_byte;
 
             // Create new string

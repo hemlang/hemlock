@@ -190,7 +190,7 @@ export fn stringify(rows, options?: null): string {
 		}
 	}
 
-	let result = "";
+	let lines = [];
 
 	for (let i = 0; i < rows.length; i++) {
 		let row = rows[i];
@@ -198,14 +198,10 @@ export fn stringify(rows, options?: null): string {
 			throw "stringify() rows must contain arrays";
 		}
 
-		result = result + stringify_row(row, options);
-
-		if (i < rows.length - 1) {
-			result = result + line_ending;
-		}
+		lines.push(stringify_row(row, options));
 	}
 
-	return result;
+	return lines.join(line_ending);
 }
 
 // Convert an array of objects to CSV string
@@ -275,7 +271,7 @@ export fn stringify_row(row, options?: null): string {
 		}
 	}
 
-	let result = "";
+	let parts = [];
 
 	for (let i = 0; i < row.length; i++) {
 		let field = "" + row[i];
@@ -289,17 +285,13 @@ export fn stringify_row(row, options?: null): string {
 		if (needs_quote) {
 			// Escape quotes by doubling them
 			let escaped = field.replace_all(quote, quote + quote);
-			result = result + (quote + escaped + quote);
+			parts.push(quote + escaped + quote);
 		} else {
-			result = result + field;
-		}
-
-		if (i < row.length - 1) {
-			result = result + delimiter;
+			parts.push(field);
 		}
 	}
 
-	return result;
+	return parts.join(delimiter);
 }
 
 // ============================================================================

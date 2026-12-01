@@ -120,14 +120,15 @@ export fn f64_from_bits(bits: u64): f64 {
 // Returns: string - Hex representation (e.g., "48656c6c6f")
 export fn to_hex(buf, len: i32): string {
 	let hex_chars = "0123456789abcdef";
-	let result = "";
+	let parts = [];
 	for (let i = 0; i < len; i++) {
 		let b: i32 = buf[i];
 		let hi = b >> 4 & 15;
 		let lo = b & 15;
-		result = result + hex_chars.substr(hi, 1) + hex_chars.substr(lo, 1);
+		parts.push(hex_chars[hi]);
+		parts.push(hex_chars[lo]);
 	}
-	return result;
+	return parts.join("");
 }
 
 // Convert a hex string to a buffer

@@ -293,7 +293,7 @@ fn url_encode(input) {
 	}
 
 	let bytes = input.bytes();
-	let result = "";
+	let parts = [];
 
 	let i = 0;
 	while (i < bytes.length) {
@@ -302,21 +302,23 @@ fn url_encode(input) {
 
 		if (is_url_safe(ch)) {
 			// Safe character - add as-is
-			result = result + ch;
+			parts.push(ch);
 		} else if (ch == ' ') {
 			// Space can be encoded as + or %20, we use +
-			result = result + '+';
+			parts.push('+');
 		} else {
 			// Percent-encode the byte
 			let high = b >> 4 & 15;
 			let low = b & 15;
-			result = result + '%' + HEX_CHARS[high] + HEX_CHARS[low];
+			parts.push('%');
+			parts.push(HEX_CHARS[high]);
+			parts.push(HEX_CHARS[low]);
 		}
 
 		i = i + 1;
 	}
 
-	return result;
+	return parts.join("");
 }
 
 // Decode URL-encoded string (percent-decoding)
@@ -389,7 +391,7 @@ export fn base32_encode(input) {
 	}
 
 	let bytes = input.bytes();
-	let result = "";
+	let parts = [];
 
 	let i = 0;
 	while (i < bytes.length) {
@@ -415,64 +417,64 @@ export fn base32_encode(input) {
 
 		// Character 1: bits 0-4 of byte 1
 		let idx1 = b1 >> 3 & 31;
-		result = result + BASE32_CHARS[idx1];
+		parts.push(BASE32_CHARS[idx1]);
 
 		// Character 2: bits 5-7 of byte 1, bits 0-1 of byte 2
 		let idx2 = (b1 & 7) << 2 | b2 >> 6 & 3;
-		result = result + BASE32_CHARS[idx2];
+		parts.push(BASE32_CHARS[idx2]);
 
 		// Character 3: bits 2-6 of byte 2
 		if (i + 1 < bytes.length) {
 			let idx3 = b2 >> 1 & 31;
-			result = result + BASE32_CHARS[idx3];
+			parts.push(BASE32_CHARS[idx3]);
 		} else {
-			result = result + BASE32_PAD;
+			parts.push(BASE32_PAD);
 		}
 
 		// Character 4: bit 7 of byte 2, bits 0-3 of byte 3
 		if (i + 1 < bytes.length) {
 			let idx4 = (b2 & 1) << 4 | b3 >> 4 & 15;
-			result = result + BASE32_CHARS[idx4];
+			parts.push(BASE32_CHARS[idx4]);
 		} else {
-			result = result + BASE32_PAD;
+			parts.push(BASE32_PAD);
 		}
 
 		// Character 5: bits 4-7 of byte 3, bit 0 of byte 4
 		if (i + 2 < bytes.length) {
 			let idx5 = (b3 & 15) << 1 | b4 >> 7 & 1;
-			result = result + BASE32_CHARS[idx5];
+			parts.push(BASE32_CHARS[idx5]);
 		} else {
-			result = result + BASE32_PAD;
+			parts.push(BASE32_PAD);
 		}
 
 		// Character 6: bits 1-5 of byte 4
 		if (i + 3 < bytes.length) {
 			let idx6 = b4 >> 2 & 31;
-			result = result + BASE32_CHARS[idx6];
+			parts.push(BASE32_CHARS[idx6]);
 		} else {
-			result = result + BASE32_PAD;
+			parts.push(BASE32_PAD);
 		}
 
 		// Character 7: bits 6-7 of byte 4, bits 0-2 of byte 5
 		if (i + 3 < bytes.length) {
 			let idx7 = (b4 & 3) << 3 | b5 >> 5 & 7;
-			result = result + BASE32_CHARS[idx7];
+			parts.push(BASE32_CHARS[idx7]);
 		} else {
-			result = result + BASE32_PAD;
+			parts.push(BASE32_PAD);
 		}
 
 		// Character 8: bits 3-7 of byte 5
 		if (i + 4 < bytes.length) {
 			let idx8 = b5 & 31;
-			result = result + BASE32_CHARS[idx8];
+			parts.push(BASE32_CHARS[idx8]);
 		} else {
-			result = result + BASE32_PAD;
+			parts.push(BASE32_PAD);
 		}
 
 		i = i + 5;
 	}
 
-	return result;
+	return parts.join("");
 }
 
 // Helper: Convert Base32 character to value (0-31)
