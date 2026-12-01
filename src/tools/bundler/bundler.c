@@ -1188,9 +1188,20 @@ int bundle_write_compressed(Bundle *bundle, const char *output_path) {
         return -1;
     }
 
+    if (serialized_size > UINT32_MAX) {
+        fprintf(stderr, "Error: Serialized bundle exceeds 4 GiB limit\n");
+        free(serialized);
+        return -1;
+    }
+
     // Compress with zlib
     uLongf compressed_size = compressBound(serialized_size);
     uint8_t *compressed = malloc(compressed_size);
+    if (!compressed) {
+        fprintf(stderr, "Error: Out of memory allocating compression buffer\n");
+        free(serialized);
+        return -1;
+    }
 
     int ret = compress2(compressed, &compressed_size, serialized, serialized_size, Z_BEST_COMPRESSION);
     free(serialized);

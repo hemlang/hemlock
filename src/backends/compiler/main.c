@@ -886,95 +886,109 @@ static int compile_c(const Options *opts, const char *c_file) {
                 opt_flag, q_out, q_c,
                 q_inc, q_wasm_runtime, asyncify_flag);
         }
-    } else if (opts->static_link) {
-        // Hybrid static/dynamic linking:
-        // - Static: libffi, libz, libssl, libcrypto, libwebsockets
-        // - Dynamic: glibc, libcap, libuv, libev (no static libs available on Ubuntu)
-        //
-        // This matches how hemlock/hemlockc themselves are built for release.
-        // We use -Wl,-Bstatic and -Wl,-Bdynamic to selectively link libraries.
-        //
-        // Note: -ldl is omitted because runtime FFI (ffi_open/ffi_bind) is not
-        // expected to work reliably with static linking. Compile-time FFI
-        // (extern fn) still works via libffi.
-        if (opts->verbose) {
-            printf("Static linking enabled - hybrid static/dynamic binary\n");
-            printf("Note: Runtime FFI (ffi_open/ffi_bind) disabled in static builds\n");
-        }
-#if defined(_WIN32)
-        // Windows: the default link is already fully static (see below)
-        q_out = shell_quote(opts->output_file);
-        char *q_runtime_path_s = shell_quote(runtime_path);
-        n = (q_out && q_runtime_path_s) ? snprintf(cmd, sizeof(cmd),
-            "%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s",
-            opts->cc, opt_flag, q_out, q_c,
-            q_inc, q_runtime_path_s, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag,
-            websockets_flag)
-            : (int)sizeof(cmd);
-        free(q_runtime_path_s);
-#elif defined(__APPLE__)
-        // macOS: Can't use -static, use .a files directly or fall back to dynamic
-        // System frameworks are always dynamic on macOS
-        q_out = shell_quote(opts->output_file);
-        n = q_out ? snprintf(cmd, sizeof(cmd),
-            "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread -lffi%s%s%s",
-            opts->cc, opt_flag, q_out, q_c,
-            q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, websockets_flag, crypto_flag)
-            : (int)sizeof(cmd);
-#else
-        // Linux: Hybrid static/dynamic linking
-        // Static: libffi, libz; Dynamic: glibc libs (lm, lpthread)
-        // If websockets available, add it statically with its dynamic dependencies
-        q_out = shell_quote(opts->output_file);
-        // libcrypto.a's own dependencies go after it (static archives
-        // resolve left to right), in the dynamic section: they are system
-        // libraries, and any that must be static are named -l:libfoo.a.
-        char crypto_deps[HML_CRYPTO_STATIC_DEPS_SIZE];
-        crypto_static_deps(crypto_deps, sizeof(crypto_deps));
-        if (websockets_flag[0]) {
-            // libwebsockets requires: libssl, libcrypto (static), libcap, libuv, libev (dynamic)
-            n = q_out ? snprintf(cmd, sizeof(cmd),
-                "%s %s -rdynamic -o %s %s -I%s %s%s "
-                "-Wl,-Bstatic -lffi%s -lwebsockets -lssl -lcrypto "
-                "-Wl,-Bdynamic%s -lcap -luv -lev -lm -lpthread",
-                opts->cc, opt_flag, q_out, q_c,
-                q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, crypto_deps)
-                : (int)sizeof(cmd);
-        } else {
-            // No websockets, just static link libffi, libz, libssl, libcrypto
-            n = q_out ? snprintf(cmd, sizeof(cmd),
-                "%s %s -rdynamic -o %s %s -I%s %s%s "
-                "-Wl,-Bstatic -lffi%s -lssl -lcrypto "
-                "-Wl,-Bdynamic%s -lm -lpthread",
-                opts->cc, opt_flag, q_out, q_c,
-                q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, crypto_deps)
-                : (int)sizeof(cmd);
-        }
-#endif
     } else {
-        // Dynamic linking (default): link against shared libraries
-        q_out = shell_quote(opts->output_file);
-#ifdef _WIN32
-        // Windows host: no -rdynamic/-ldl; hash builtins use CNG (-lbcrypt),
-        // ECDSA is stubbed in the Windows runtime; -static keeps
-        // winpthreads/libgcc out of the DLL dependencies. The second -I
-        // covers the development layout where hemlock_platform.h lives in
-        // <repo>/include.
-        char *q_runtime_path = shell_quote(runtime_path);
-        n = (q_out && q_runtime_path) ? snprintf(cmd, sizeof(cmd),
-            "%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s",
-            opts->cc, opt_flag, q_out, q_c,
-            q_inc, q_runtime_path, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag,
-            websockets_flag)
-            : (int)sizeof(cmd);
-        free(q_runtime_path);
+        char *q_cc = shell_quote(opts->cc);
+        if (!q_cc) {
+            free(q_wasm_runtime);
+            free(q_c);
+            free(q_inc);
+            free(q_runtime_lib);
+            fprintf(stderr, "Error: Invalid C compiler path\n");
+            return -1;
+        }
+        if (opts->static_link) {
+            // Hybrid static/dynamic linking:
+            // - Static: libffi, libz, libssl, libcrypto, libwebsockets
+            // - Dynamic: glibc, libcap, libuv, libev (no static libs available on Ubuntu)
+            //
+            // This matches how hemlock/hemlockc themselves are built for release.
+            // We use -Wl,-Bstatic and -Wl,-Bdynamic to selectively link libraries.
+            //
+            // Note: -ldl is omitted because runtime FFI (ffi_open/ffi_bind) is not
+            // expected to work reliably with static linking. Compile-time FFI
+            // (extern fn) still works via libffi.
+            if (opts->verbose) {
+                printf("Static linking enabled - hybrid static/dynamic binary\n");
+                printf("Note: Runtime FFI (ffi_open/ffi_bind) disabled in static builds\n");
+            }
+#if defined(_WIN32)
+            // Windows: the default link is already fully static (see below).
+            // Wrap the entire command in outer quotes so cmd.exe /c strips the
+            // outer pair instead of stripping the leading quote on q_cc.
+            q_out = shell_quote(opts->output_file);
+            char *q_runtime_path_s = shell_quote(runtime_path);
+            n = (q_out && q_runtime_path_s) ? snprintf(cmd, sizeof(cmd),
+                "\"%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s\"",
+                q_cc, opt_flag, q_out, q_c,
+                q_inc, q_runtime_path_s, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag,
+                websockets_flag)
+                : (int)sizeof(cmd);
+            free(q_runtime_path_s);
+#elif defined(__APPLE__)
+            // macOS: Can't use -static, use .a files directly or fall back to dynamic
+            // System frameworks are always dynamic on macOS
+            q_out = shell_quote(opts->output_file);
+            n = q_out ? snprintf(cmd, sizeof(cmd),
+                "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread -lffi%s%s%s",
+                q_cc, opt_flag, q_out, q_c,
+                q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, websockets_flag, crypto_flag)
+                : (int)sizeof(cmd);
 #else
-        n = q_out ? snprintf(cmd, sizeof(cmd),
-            "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread -lffi -ldl%s%s%s",
-            opts->cc, opt_flag, q_out, q_c,
-            q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, websockets_flag, crypto_flag)
-            : (int)sizeof(cmd);
+            // Linux: Hybrid static/dynamic linking
+            // Static: libffi, libz; Dynamic: glibc libs (lm, lpthread)
+            // If websockets available, add it statically with its dynamic dependencies
+            q_out = shell_quote(opts->output_file);
+            // libcrypto.a's own dependencies go after it (static archives
+            // resolve left to right), in the dynamic section: they are system
+            // libraries, and any that must be static are named -l:libfoo.a.
+            char crypto_deps[HML_CRYPTO_STATIC_DEPS_SIZE];
+            crypto_static_deps(crypto_deps, sizeof(crypto_deps));
+            if (websockets_flag[0]) {
+                // libwebsockets requires: libssl, libcrypto (static), libcap, libuv, libev (dynamic)
+                n = q_out ? snprintf(cmd, sizeof(cmd),
+                    "%s %s -rdynamic -o %s %s -I%s %s%s "
+                    "-Wl,-Bstatic -lffi%s -lwebsockets -lssl -lcrypto "
+                    "-Wl,-Bdynamic%s -lcap -luv -lev -lm -lpthread",
+                    q_cc, opt_flag, q_out, q_c,
+                    q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, crypto_deps)
+                    : (int)sizeof(cmd);
+            } else {
+                // No websockets, just static link libffi, libz, libssl, libcrypto
+                n = q_out ? snprintf(cmd, sizeof(cmd),
+                    "%s %s -rdynamic -o %s %s -I%s %s%s "
+                    "-Wl,-Bstatic -lffi%s -lssl -lcrypto "
+                    "-Wl,-Bdynamic%s -lm -lpthread",
+                    q_cc, opt_flag, q_out, q_c,
+                    q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, crypto_deps)
+                    : (int)sizeof(cmd);
+            }
 #endif
+        } else {
+            // Dynamic linking (default): link against shared libraries
+            q_out = shell_quote(opts->output_file);
+#ifdef _WIN32
+            // Windows host: no -rdynamic/-ldl; hash builtins use CNG (-lbcrypt),
+            // ECDSA is stubbed in the Windows runtime; -static keeps
+            // winpthreads/libgcc out of the DLL dependencies. The second -I
+            // covers the development layout where hemlock_platform.h lives in
+            // <repo>/include. Wrap in outer quotes for cmd.exe /c.
+            char *q_runtime_path = shell_quote(runtime_path);
+            n = (q_out && q_runtime_path) ? snprintf(cmd, sizeof(cmd),
+                "\"%s %s -o %s %s -I%s -I%s/include %s%s -static -lm%s -lws2_32 -lbcrypt%s%s\"",
+                q_cc, opt_flag, q_out, q_c,
+                q_inc, q_runtime_path, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag,
+                websockets_flag)
+                : (int)sizeof(cmd);
+            free(q_runtime_path);
+#else
+            n = q_out ? snprintf(cmd, sizeof(cmd),
+                "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread -lffi -ldl%s%s%s",
+                q_cc, opt_flag, q_out, q_c,
+                q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, websockets_flag, crypto_flag)
+                : (int)sizeof(cmd);
+#endif
+        }
+        free(q_cc);
     }
 
     free(q_out);

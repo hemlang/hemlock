@@ -243,6 +243,10 @@ HmlValue hml_file_read_all(HmlValue file) {
         while (1) {
             // Ensure we have room to read
             if (total_read + 4096 > capacity) {
+                if (capacity > SIZE_MAX / 2) {
+                    free(buffer);
+                    hml_throw(hml_val_string("File too large to read into memory"));
+                }
                 capacity *= 2;
                 char *new_buffer = realloc(buffer, capacity);
                 if (!new_buffer) {
