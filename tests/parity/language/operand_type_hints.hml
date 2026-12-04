@@ -1,0 +1,48 @@
+// Applying arithmetic/bitwise/comparison operators to strings or runes throws
+// an error that names the operator and types and hints at the explicit
+// conversion (i32()/f64(), s.repeat(n), i32(c) for runes). The operand types
+// are hidden behind an untyped function so both backends hit the runtime path.
+
+fn id(v) { return v; }
+
+// The interpreter prefixes caught runtime errors with a location and appends a
+// source snippet; compare only the message itself.
+fn message(e): string {
+    let m = "" + e;
+    let close = m.find("] ");
+    if (m.starts_with("[") && close >= 0) {
+        m = m.substr(close + 2);
+    }
+    return m.split("\n")[0];
+}
+
+let cases = [
+    fn() { return id("3") * id("4"); },
+    fn() { return id("3") * id(4); },
+    fn() { return id(4) * id("3"); },
+    fn() { return id("10") - id(4); },
+    fn() { return id("8") / id("2"); },
+    fn() { return id("7") % id(2.5); },
+    fn() { return id('7') - id('0'); },
+    fn() { return id('a') + id(1); },
+    fn() { return id("ab") < id(3); },
+    fn() { return id("a") & id("b"); },
+    fn() { return id(true) * id(2); },
+    fn() { return -id("5"); },
+    fn() { return -id('x'); },
+];
+
+for (c in cases) {
+    try {
+        c();
+        print("no error");
+    } catch (e) {
+        print(message(e));
+    }
+}
+
+// The suggested fixes work
+print(i32("3") * i32("4"));
+print("ab".repeat(3));
+print(i32('7') - i32('0'));
+print("3" + 4);   // + with a string is concatenation, not an error

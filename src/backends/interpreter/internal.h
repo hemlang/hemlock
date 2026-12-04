@@ -6,6 +6,7 @@
 #include "frontend/ast.h"
 #include "hemlock_limits.h"
 #include "chan_core.h"
+#include "op_hints.h"
 #include <stdint.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -268,6 +269,7 @@ char* value_to_string(Value val);  // Caller must free result
 int is_integer(Value val);
 int is_float(Value val);
 int is_numeric(Value val);
+HmlOperandKind interp_operand_kind(Value val);  // binary_ops.c, for op_hints.h messages
 int32_t value_to_int(Value val);
 int64_t value_to_int64(Value val);
 double value_to_float(Value val);

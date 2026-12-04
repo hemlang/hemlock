@@ -1198,11 +1198,16 @@ static Expr* unary_inner(Parser *p) {
     }
 
     if (match(p, TOK_BANG)) {
+        int op_line = p->previous.line, op_column = p->previous.column;
         Expr *operand = unary(p);  // Recursive for multiple unary ops
-        return expr_unary(UNARY_NOT, operand);
+        Expr *e = expr_unary(UNARY_NOT, operand);
+        e->line = op_line;
+        e->column = op_column;
+        return e;
     }
 
     if (match(p, TOK_MINUS)) {
+        int op_line = p->previous.line, op_column = p->previous.column;
         int literal_line = p->current.line, literal_column = p->current.column;
         int is_number = check(p, TOK_NUMBER);
         Expr *operand = unary(p);
@@ -1211,12 +1216,19 @@ static Expr* unary_inner(Parser *p) {
             negate_number_literal(operand)) {
             return operand;
         }
-        return expr_unary(UNARY_NEGATE, operand);
+        Expr *e = expr_unary(UNARY_NEGATE, operand);
+        e->line = op_line;
+        e->column = op_column;
+        return e;
     }
 
     if (match(p, TOK_TILDE)) {
+        int op_line = p->previous.line, op_column = p->previous.column;
         Expr *operand = unary(p);
-        return expr_unary(UNARY_BIT_NOT, operand);
+        Expr *e = expr_unary(UNARY_BIT_NOT, operand);
+        e->line = op_line;
+        e->column = op_column;
+        return e;
     }
 
     if (match(p, TOK_PLUS_PLUS)) {

@@ -5,6 +5,28 @@
  */
 
 #include "type_check_internal.h"
+#include "hemlock_limits.h"
+#include "op_hints.h"
+
+// Classify a static type for the shared operand-type error hints (op_hints.h)
+static HmlOperandKind checked_operand_kind(CheckedType *t) {
+    if (t->kind == CHECKED_STRING) return HML_OPERAND_STRING;
+    if (t->kind == CHECKED_RUNE) return HML_OPERAND_RUNE;
+    if (type_is_integer(t)) return HML_OPERAND_INT;
+    if (type_is_float(t)) return HML_OPERAND_FLOAT;
+    return HML_OPERAND_OTHER;
+}
+
+// Same wording (and hint) as the interpreter and compiled runtime use when
+// the operand types are only known at run time.
+static void binary_operand_error(TypeCheckContext *ctx, int line, const char *op,
+                                 CheckedType *left, CheckedType *right) {
+    char msg[HML_ERROR_MESSAGE_SIZE];
+    hml_format_binary_operand_error(msg, sizeof(msg), op,
+                                    checked_type_name(left), checked_type_name(right),
+                                    checked_operand_kind(left), checked_operand_kind(right));
+    type_error(ctx, line, "%s", msg);
+}
 
 // ========== METHOD TYPE CHECKING ==========
 
@@ -280,9 +302,7 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
                         int is_numeric_op = type_is_numeric(left) && type_is_numeric(right);
                         int is_any = left->kind == CHECKED_ANY || right->kind == CHECKED_ANY;
                         if (!is_ptr_arith && !is_numeric_op && !is_any) {
-                            type_error(ctx, expr->line,
-                                "cannot add '%s' and '%s'",
-                                checked_type_name(left), checked_type_name(right));
+                            binary_operand_error(ctx, expr->line, "+", left, right);
                         }
                     }
                     break;
@@ -295,9 +315,7 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
                         int is_numeric_op = type_is_numeric(left) && type_is_numeric(right);
                         int is_any = left->kind == CHECKED_ANY || right->kind == CHECKED_ANY;
                         if (!is_ptr_arith && !is_numeric_op && !is_any) {
-                            type_error(ctx, expr->line,
-                                "cannot subtract '%s' and '%s'",
-                                checked_type_name(left), checked_type_name(right));
+                            binary_operand_error(ctx, expr->line, "-", left, right);
                         }
                     }
                     break;
@@ -306,10 +324,8 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
                 case OP_MOD:
                     if (!type_is_numeric(left) || !type_is_numeric(right)) {
                         if (left->kind != CHECKED_ANY && right->kind != CHECKED_ANY) {
-                            const char *op_name = op == OP_MUL ? "multiply" : "modulo";
-                            type_error(ctx, expr->line,
-                                "cannot %s '%s' and '%s'",
-                                op_name, checked_type_name(left), checked_type_name(right));
+                            binary_operand_error(ctx, expr->line, op == OP_MUL ? "*" : "%",
+                                                 left, right);
                         }
                     }
                     break;
@@ -317,9 +333,7 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
                 case OP_DIV:
                     if (!type_is_numeric(left) || !type_is_numeric(right)) {
                         if (left->kind != CHECKED_ANY && right->kind != CHECKED_ANY) {
-                            type_error(ctx, expr->line,
-                                "cannot divide '%s' by '%s'",
-                                checked_type_name(left), checked_type_name(right));
+                            binary_operand_error(ctx, expr->line, "/", left, right);
                         }
                     }
                     break;
@@ -331,9 +345,9 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
                 case OP_BIT_RSHIFT:
                     if (!type_is_integer(left) || !type_is_integer(right)) {
                         if (left->kind != CHECKED_ANY && right->kind != CHECKED_ANY) {
-                            type_error(ctx, expr->line,
-                                "bitwise operation requires integer operands, got '%s' and '%s'",
-                                checked_type_name(left), checked_type_name(right));
+                            const char *sym = op == OP_BIT_AND ? "&" : op == OP_BIT_OR ? "|" :
+                                              op == OP_BIT_XOR ? "^" : op == OP_BIT_LSHIFT ? "<<" : ">>";
+                            binary_operand_error(ctx, expr->line, sym, left, right);
                         }
                     }
                     break;
@@ -353,9 +367,12 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
                         int both_string = left->kind == CHECKED_STRING && right->kind == CHECKED_STRING;
                         int both_rune = left->kind == CHECKED_RUNE && right->kind == CHECKED_RUNE;
                         if (!both_numeric && !both_string && !both_rune) {
+                            const char *hint = hml_binary_operand_hint(
+                                "<", checked_operand_kind(left), checked_operand_kind(right));
                             type_warning(ctx, expr->line,
-                                "comparison between incompatible types '%s' and '%s'",
-                                checked_type_name(left), checked_type_name(right));
+                                "comparison between incompatible types '%s' and '%s'%s%s%s",
+                                checked_type_name(left), checked_type_name(right),
+                                hint ? " (" : "", hint ? hint : "", hint ? ")" : "");
                         }
                     }
                     break;
@@ -394,8 +411,10 @@ void type_check_expr(TypeCheckContext *ctx, Expr *expr) {
             switch (expr->as.unary.op) {
                 case UNARY_NEGATE:
                     if (!type_is_numeric(operand) && operand->kind != CHECKED_ANY) {
-                        type_error(ctx, expr->line,
-                            "cannot negate '%s'", checked_type_name(operand));
+                        char msg[HML_ERROR_MESSAGE_SIZE];
+                        hml_format_negate_operand_error(msg, sizeof(msg), checked_type_name(operand),
+                                                        checked_operand_kind(operand));
+                        type_error(ctx, expr->line, "%s", msg);
                     }
                     break;
                 case UNARY_BIT_NOT:

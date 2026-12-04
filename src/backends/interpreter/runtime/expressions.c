@@ -159,7 +159,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                                 runtime_error(ctx, "Cannot negate non-integer value");
                         }
                     } else {
-                        runtime_error(ctx, "Cannot negate non-numeric value");
+                        char msg[HML_ERROR_MESSAGE_SIZE];
+                        hml_format_negate_operand_error(msg, sizeof(msg), value_type_name(operand.type),
+                                                        interp_operand_kind(operand));
+                        runtime_error(ctx, "%s", msg);
                     }
                     break;
 
