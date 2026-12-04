@@ -398,6 +398,24 @@ arr.push(4);   // Still capacity 4
 arr.push(5);   // Grows to capacity 8 (doubles)
 ```
 
+If you know the final size, reserve it once instead of growing repeatedly:
+
+```hemlock
+let squares = [];
+squares.reserve(1000);   // capacity 1000, length still 0
+for (let i = 0; i < 1000; i++) {
+    squares.push(i * i); // no reallocations
+}
+```
+
+There is no array constructor that takes a size, and `fill()` only overwrites elements that already exist. To get an array that already *has* `n` elements (for example a zeroed counter table), reserve and push:
+
+```hemlock
+let counts = [];
+counts.reserve(26);
+for (let i = 0; i < 26; i++) { counts.push(0); }
+```
+
 ### Value Comparison
 
 `find()` and `contains()` use value equality:
@@ -481,7 +499,7 @@ let second = queue.shift();  // 2
 1. **Use methods over direct indexing** - Bounds checking and clarity
 2. **Check bounds** - Direct indexing doesn't bounds-check
 3. **Prefer immutable operations** - Use `slice()` and `concat()` over mutation
-4. **Initialize with capacity** - If you know the size (not currently supported)
+4. **Reserve capacity up front** - If you know roughly how many elements you will push, call `arr.reserve(n)` first to avoid repeated reallocations (see [Array API](../reference/array-api.md#reserve)). `reserve()` only pre-allocates; the length stays the same
 5. **Use `contains()` for membership** - Clearer than manual loops
 6. **Chain methods** - More readable than nested calls
 
