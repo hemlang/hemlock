@@ -286,6 +286,8 @@ Template strings: `` `Hello ${name}!` ``
 `slice`, `join`, `concat`, `reverse`, `first`, `last`, `clear`, `map`, `filter`, `reduce`,
 `every`, `some`, `indexOf`, `lastIndexOf`, `sort`, `fill`, `reserve`, `flat`, `serialize`
 
+`sort`, `reverse`, and `fill` mutate in place and return the same array (chainable): `let top = counts.entries().sort(cmp);`
+
 Typed arrays: `let nums: array<i32> = [1, 2, 3];`
 
 ---

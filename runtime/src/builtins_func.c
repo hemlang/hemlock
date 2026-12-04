@@ -766,9 +766,23 @@ HmlValue hml_call_method(HmlValue obj, const char *method, HmlValue *args, int n
         if (strcmp(method, "concat") == 0 && num_args == 1) {
             return hml_array_concat(obj, args[0]);
         }
+        // In-place mutators return the receiver itself for chaining (owned ref)
         if (strcmp(method, "reverse") == 0 && num_args == 0) {
             hml_array_reverse(obj);
-            return hml_val_null();
+            hml_retain(&obj);
+            return obj;
+        }
+        if (strcmp(method, "sort") == 0 && (num_args == 0 || num_args == 1)) {
+            hml_array_sort(obj, num_args == 1 ? args[0] : hml_val_null());
+            hml_retain(&obj);
+            return obj;
+        }
+        if (strcmp(method, "fill") == 0 && num_args >= 1 && num_args <= 3) {
+            hml_array_fill(obj, args[0],
+                           num_args >= 2 ? args[1] : hml_val_null(),
+                           num_args >= 3 ? args[2] : hml_val_null());
+            hml_retain(&obj);
+            return obj;
         }
         if (strcmp(method, "first") == 0 && num_args == 0) {
             return hml_array_first(obj);
@@ -908,6 +922,12 @@ HmlValue hml_call_method(HmlValue obj, const char *method, HmlValue *args, int n
         if (strcmp(method, "keys") == 0 && num_args == 0) {
             return hml_object_keys(obj);
         }
+        if (strcmp(method, "values") == 0 && num_args == 0) {
+            return hml_object_values(obj);
+        }
+        if (strcmp(method, "entries") == 0 && num_args == 0) {
+            return hml_object_entries(obj);
+        }
         if (strcmp(method, "has") == 0 && num_args == 1) {
             if (args[0].type == HML_VAL_STRING) {
                 return hml_val_bool(hml_object_has_field(obj, args[0].as.as_string->data));
@@ -922,12 +942,6 @@ HmlValue hml_call_method(HmlValue obj, const char *method, HmlValue *args, int n
             if (args[0].type == HML_VAL_STRING) {
                 return hml_val_bool(hml_object_delete_field(obj, args[0].as.as_string->data));
             }
-        if (strcmp(method, "values") == 0 && num_args == 0) {
-            return hml_object_values(obj);
-        }
-        if (strcmp(method, "entries") == 0 && num_args == 0) {
-            return hml_object_entries(obj);
-        }
             char key_buf[64];
             if (hml_value_coerce_to_key(args[0], key_buf, sizeof(key_buf))) {
                 return hml_val_bool(hml_object_delete_field(obj, key_buf));

@@ -405,7 +405,9 @@ int codegen_call_methods(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "if (%s.type == HML_VAL_ARRAY) {", obj_val);
         codegen_indent_inc(ctx);
         codegen_writeln(ctx, "hml_array_reverse(%s);", obj_val);
-        codegen_writeln(ctx, "%s = hml_val_null();", result);
+        // In-place mutator: return the receiver itself for chaining (owned ref)
+        codegen_writeln(ctx, "%s = %s;", result, obj_val);
+        codegen_writeln(ctx, "hml_retain(&%s);", result);
         codegen_indent_dec(ctx);
         codegen_writeln(ctx, "} else {");
         codegen_indent_inc(ctx);
@@ -652,7 +654,9 @@ int codegen_call_methods(CodegenContext *ctx, Expr *expr, char *result,
         } else {
             codegen_writeln(ctx, "hml_array_sort(%s, hml_val_null());", obj_val);
         }
-        codegen_writeln(ctx, "%s = hml_val_null();", result);
+        // In-place mutator: return the receiver itself for chaining (owned ref)
+        codegen_writeln(ctx, "%s = %s;", result, obj_val);
+        codegen_writeln(ctx, "hml_retain(&%s);", result);
         codegen_indent_dec(ctx);
         codegen_writeln(ctx, "} else {");
         codegen_indent_inc(ctx);
@@ -691,7 +695,9 @@ int codegen_call_methods(CodegenContext *ctx, Expr *expr, char *result,
             codegen_writeln(ctx, "hml_array_fill(%s, %s, hml_val_null(), hml_val_null());",
                           obj_val, arg_temps[0]);
         }
-        codegen_writeln(ctx, "%s = hml_val_null();", result);
+        // In-place mutator: return the receiver itself for chaining (owned ref)
+        codegen_writeln(ctx, "%s = %s;", result, obj_val);
+        codegen_writeln(ctx, "hml_retain(&%s);", result);
         codegen_indent_dec(ctx);
         codegen_writeln(ctx, "} else {");
         codegen_indent_inc(ctx);

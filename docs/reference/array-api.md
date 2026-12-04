@@ -551,10 +551,10 @@ Reverse array in place.
 
 **Signature:**
 ```hemlock
-array.reverse(): null
+array.reverse(): array
 ```
 
-**Returns:** `null`
+**Returns:** `array` - The same array (not a copy), so calls can be chained or assigned
 
 **Mutates:** Yes (modifies array in place)
 
@@ -566,6 +566,9 @@ print(arr);                  // [5, 4, 3, 2, 1]
 
 let words = ["hello", "world"];
 words.reverse();             // ["world", "hello"]
+
+// Returns the same array, so it chains
+print([1, 2, 3].reverse().join(","));  // 3,2,1
 ```
 
 ---
@@ -784,13 +787,13 @@ Sort array in place with optional comparator.
 
 **Signature:**
 ```hemlock
-array.sort(compare?: fn): null
+array.sort(compare?: fn): array
 ```
 
 **Parameters:**
 - `compare` (optional) - Comparator function taking (a, b), returning negative if a < b, 0 if equal, positive if a > b
 
-**Returns:** `null`
+**Returns:** `array` - The same array (not a copy), so calls can be chained or assigned
 
 **Mutates:** Yes
 
@@ -809,7 +812,19 @@ print(arr2);  // [5, 4, 3, 1, 1]
 let words = ["banana", "apple", "cherry"];
 words.sort();
 print(words);  // ["apple", "banana", "cherry"]
+
+// Sort and assign in one step. `ranked` IS `scores` (same array, now sorted):
+let scores = [7, 9, 3];
+let ranked = scores.sort(fn(a, b) { return b - a; });
+print(ranked);  // [9, 7, 3]
+
+// Sort an object's entries by value
+let counts = { a: 2, b: 5, c: 1 };
+let top = counts.entries().sort(fn(x, y) { return y[1] - x[1]; });
+print(top[0]);  // [b, 5]
 ```
+
+If you need the original order too, sort a copy: `let sorted = arr.slice(0).sort();`.
 
 **Note:** Default comparison orders by value type, then by value within type.
 
@@ -836,7 +851,7 @@ Fill array elements with a value, optionally within a range.
 
 **Signature:**
 ```hemlock
-array.fill(value: any, start?: i32, end?: i32): null
+array.fill(value: any, start?: i32, end?: i32): array
 ```
 
 **Parameters:**
@@ -844,7 +859,7 @@ array.fill(value: any, start?: i32, end?: i32): null
 - `start` (optional) - Start index (default: 0). Negative indices count from end.
 - `end` (optional) - End index, exclusive (default: array length). Negative indices count from end.
 
-**Returns:** `null`
+**Returns:** `array` - The same array (not a copy), so calls can be chained or assigned
 
 **Mutates:** Yes
 
@@ -1012,11 +1027,11 @@ Methods that modify the array in place:
 | `unshift`  | `(value: any)`                     | `null`    | Add to start                   |
 | `insert`   | `(index: i32, value: any)`         | `null`    | Insert at index                |
 | `remove`   | `(index: i32)`                     | `any`     | Remove at index                |
-| `reverse`  | `()`                               | `null`    | Reverse in place               |
+| `reverse`  | `()`                               | `array`   | Reverse in place               |
 | `clear`    | `()`                               | `null`    | Remove all elements            |
 | `reserve`  | `(n: i32)`                         | `null`    | Pre-allocate capacity          |
-| `sort`     | `(compare?: fn)`                   | `null`    | Sort in place (optional comparator) |
-| `fill`     | `(value: any, start?: i32, end?: i32)` | `null` | Fill elements with value       |
+| `sort`     | `(compare?: fn)`                   | `array`   | Sort in place (optional comparator) |
+| `fill`     | `(value: any, start?: i32, end?: i32)` | `array` | Fill elements with value       |
 
 ### Non-Mutating Methods
 

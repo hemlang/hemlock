@@ -277,6 +277,15 @@ arr.reverse();               // [5, 4, 3, 2, 1]
 print(arr);                  // [5, 4, 3, 2, 1] (modified)
 ```
 
+`sort()`, `reverse()`, and `fill()` change the array in place **and** return that same array (not a copy), so they can be chained or assigned:
+
+```hemlock
+let sorted = [3, 1, 2].sort();                  // [1, 2, 3]
+let desc = [3, 1, 2].sort().reverse();          // [3, 2, 1]
+let zeros = [1, 2, 3].fill(0);                  // [0, 0, 0]
+let copy = original.slice(0).sort();            // sort a copy, leave original alone
+```
+
 **`join(delimiter)`** - Join elements into string:
 ```hemlock
 let words = ["hello", "world", "foo"];
@@ -351,7 +360,7 @@ let numbers = [5, 3, 8, 1, 9]
 | `slice(start, end?)` | i32, i32? | array | No | Extract subarray (new array) |
 | `join(delimiter)` | string | string | No | Join into string |
 | `concat(other)` | array | array | No | Concatenate (new array) |
-| `reverse()` | - | void | Yes | Reverse in-place |
+| `reverse()` | - | array (self) | Yes | Reverse in-place, returns the same array |
 | `first()` | - | any | No | Get first element |
 | `last()` | - | any | No | Get last element |
 | `clear()` | - | void | Yes | Remove all elements |
@@ -362,8 +371,8 @@ let numbers = [5, 3, 8, 1, 9]
 | `some(predicate)` | fn | bool | No | True if any element matches |
 | `indexOf(value)` | any | i32 | No | First index of value (-1 if not found) |
 | `lastIndexOf(value)` | any | i32 | No | Last index of value (-1 if not found) |
-| `sort(comparator?)` | fn? | void | Yes | Sort in-place with optional comparator |
-| `fill(value, start?, end?)` | any, i32?, i32? | void | Yes | Fill elements with a value |
+| `sort(comparator?)` | fn? | array (self) | Yes | Sort in-place with optional comparator, returns the same array |
+| `fill(value, start?, end?)` | any, i32?, i32? | array (self) | Yes | Fill elements with a value, returns the same array |
 | `reserve(n)` | i32 | void | Yes | Pre-allocate capacity |
 | `flat()` | - | array | No | Flatten nested arrays by one level |
 | `serialize()` | - | string | No | Serialize array to string representation |
