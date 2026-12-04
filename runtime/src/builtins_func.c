@@ -922,6 +922,12 @@ HmlValue hml_call_method(HmlValue obj, const char *method, HmlValue *args, int n
             if (args[0].type == HML_VAL_STRING) {
                 return hml_val_bool(hml_object_delete_field(obj, args[0].as.as_string->data));
             }
+        if (strcmp(method, "values") == 0 && num_args == 0) {
+            return hml_object_values(obj);
+        }
+        if (strcmp(method, "entries") == 0 && num_args == 0) {
+            return hml_object_entries(obj);
+        }
             char key_buf[64];
             if (hml_value_coerce_to_key(args[0], key_buf, sizeof(key_buf))) {
                 return hml_val_bool(hml_object_delete_field(obj, key_buf));

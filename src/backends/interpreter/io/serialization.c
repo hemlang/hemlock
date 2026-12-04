@@ -882,6 +882,40 @@ Value call_object_method(Object *obj, const char *method, Value *args, int num_a
         return val_array(keys_array);
     }
 
+    // values() - return array of object field values (same order as keys())
+    if (strcmp(method, "values") == 0) {
+        if (num_args != 0) {
+            return throw_runtime_error(ctx, "values() expects no arguments");
+        }
+
+        Array *values_array = array_new();
+        for (int i = 0; i < obj->num_fields; i++) {
+            array_push(values_array, obj->fields[i].value);  // array_push retains
+        }
+        return val_array(values_array);
+    }
+
+    // entries() - return array of [key, value] pairs (same order as keys())
+    if (strcmp(method, "entries") == 0) {
+        if (num_args != 0) {
+            return throw_runtime_error(ctx, "entries() expects no arguments");
+        }
+
+        Array *entries_array = array_new();
+        for (int i = 0; i < obj->num_fields; i++) {
+            Array *pair = array_new();
+            Value key_val = val_string(obj->fields[i].name);
+            array_push(pair, key_val);
+            value_release(key_val);
+            array_push(pair, obj->fields[i].value);
+
+            Value pair_val = val_array(pair);
+            array_push(entries_array, pair_val);
+            value_release(pair_val);  // entries_array now holds the only reference
+        }
+        return val_array(entries_array);
+    }
+
     // has(key) - check if object has a field
     if (strcmp(method, "has") == 0) {
         if (num_args != 1) {

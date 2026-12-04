@@ -576,9 +576,10 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     const char *method = expr->as.call.func->as.get_property.property;
                     PropertyIC *ic = &expr->as.call.func->as.get_property.ic;
 
-                    // Only handle built-in object methods here (serialize, keys, has, delete)
+                    // Only handle built-in object methods here (serialize, keys, values, entries, has, delete)
                     // BUT first check if the object has a user-defined method with this name
                     if (strcmp(method, "serialize") == 0 || strcmp(method, "keys") == 0 ||
+                        strcmp(method, "values") == 0 || strcmp(method, "entries") == 0 ||
                         strcmp(method, "has") == 0 || strcmp(method, "delete") == 0) {
                         // Check if object has a user-defined function with this name
                         Object *obj = method_self.as.as_object;
