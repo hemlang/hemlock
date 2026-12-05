@@ -5,6 +5,20 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.0] - 2026-12-07
+
+### Added
+
+- **`obj.entries()` and `obj.values()`** built-in object methods, parity with `keys()` (#710).
+- **Chainable array mutators**: `sort()`, `reverse()` and `fill()` now return the array, so `arr.sort().reverse()` works in both backends (#710).
+- **Operand type-error hints**: type errors on `+`, `-`, `*`, `/` (and similar) now explain the types involved and hint at explicit conversions (#710).
+- **stdin/stdout and input-file documentation**: new `docs/advanced/file-io.md` section and array-capacity advice in the docs (#710).
+
+### Fixed
+
+- **Compiler/interpreter parity bugs** (#714, #713): unboxing, closures, modules, FFI and I/O now agree between backends; `>32-binding` double-free, top-level `defer` UAF, wide-call stack overflow and shared-AST IC races are fixed.
+- **WebSocket thread safety, framing and accept parity** (#711): sends are serialized through the service thread, oversized messages are reassembled, and `accept()` queues pending connections instead of dropping them.
+
 ## [Unreleased]
 
 ### Added

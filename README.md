@@ -199,8 +199,11 @@ See [Bundling & Packaging](docs/advanced/bundling-packaging.md) for details.
 
 ## Project Status
 
-Hemlock v2.15.0 is the current checked-in release. Highlights include:
+Hemlock v2.18.0 is the current checked-in release. Highlights include:
 
+- **v2.18.0 Parity, WebSockets, object methods + chainable mutators** - `obj.entries()` / `obj.values()` alongside `keys()`; `sort()`, `reverse()` and `fill()` return the array so they chain; operand type errors now explain the types and hint at explicit conversions; compiler/interpreter parity fixed across unboxing, closures, modules, FFI and I/O; WebSocket sends serialized, oversized messages reassembled, pending accepts queued; stdin/stdout and input-file patterns documented.
+- **v2.17.1 Security + performance hardening** - ASCII string fast paths, O(N) UTF-8 handling in for-in loops, object hash maintained on bracket assignment, and C hardening for shell quoting, HTTP SSL init race and allocations.
+- **v2.17.0 Sandbox parity + core parity** - `--sandbox` enforced across compiled runtime, core compiler/interpreter parity fixes, and thread-safety.
 - **v2.15.0 Bugfix release** - a labeled break/continue inside a finally with its own loop was lost; const parameters are enforced in both backends; digit separators are accepted in leading-dot float literals; throw/catch/defer paths release the exception value; hemlockc keeps differently typed same-named lets apart, treats `let x = null;` as dynamically typed, and shadows builtins with entry-file functions only in the entry file.
 - **v2.14.0 Undefined names are a hard error everywhere** - a shared name-resolution pass over the entry file and every module it imports gates `hemlockc`, backs `hemlock check`, and runs at interpreter startup, so a name that would fail at runtime fails before anything runs (`--no-name-check` opts out). An uncaught exception in a spawned task nobody joins now reaches stderr instead of vanishing with the task, and two codegen bugs around module top-level initializers are fixed.
 - **v2.13.0 GPU compute + formal verification + Linux/ARM64** - `@stdlib/gpu` runs `gpu fn` kernels on the GPU via OpenCL (and on the CPU via `@stdlib/gpu_emu`); the runtime core is formally verified (CBMC + TLA+); the sandbox is hardened (spawned tasks inherit it, raw pointers gated); and Linux/ARM64 (aarch64) is now tested in CI and shipped as a release artifact.
