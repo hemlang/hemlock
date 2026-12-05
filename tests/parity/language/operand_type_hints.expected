@@ -1,0 +1,17 @@
+cannot multiply 'string' and 'string' (strings are never converted to numbers implicitly; did you mean to parse them first with i32(...) or f64(...)?)
+cannot multiply 'string' and 'i32' (did you mean s.repeat(n) to repeat the string, or i32(s) / f64(s) to parse it as a number first?)
+cannot multiply 'i32' and 'string' (did you mean s.repeat(n) to repeat the string, or i32(s) / f64(s) to parse it as a number first?)
+cannot subtract 'string' and 'i32' (strings are never converted to numbers implicitly; did you mean to parse it first with i32(...) or f64(...)?)
+cannot divide 'string' by 'string' (strings are never converted to numbers implicitly; did you mean to parse them first with i32(...) or f64(...)?)
+cannot modulo 'string' and 'f64' (strings are never converted to numbers implicitly; did you mean to parse it first with i32(...) or f64(...)?)
+cannot subtract 'rune' and 'rune' (runes are not numbers; use i32(c) for the codepoint, e.g. i32(c) - i32('0') for a digit's value)
+cannot add 'rune' and 'i32' (runes are not numbers; use i32(c) for the codepoint, e.g. i32(c) - i32('0') for a digit's value)
+cannot compare 'string' and 'i32' with '<' (strings are never converted to numbers implicitly; did you mean to parse it first with i32(...) or f64(...)?)
+bitwise operation requires integer operands, got 'string' and 'string' (strings are never converted to numbers implicitly; did you mean to parse them first with i32(...) or f64(...)?)
+cannot multiply 'bool' and 'i32'
+cannot negate 'string' (did you mean -i32(s) or -f64(s)?)
+cannot negate 'rune' (runes are not numbers; use -i32(c) for the codepoint)
+12
+ababab
+7
+34

@@ -196,6 +196,8 @@ print(map[42]);                 // "value"
 print(map.has(42));             // true
 map.delete(42);                 // removes field "42"
 let keys = map.keys();          // returns array of string keys
+let vals = map.values();        // array of values (same order as keys)
+for (e in map.entries()) { print(e[0] + "=" + e[1]); }  // [key, value] pairs
 
 enum Color { RED, GREEN, BLUE }
 
@@ -283,6 +285,8 @@ Template strings: `` `Hello ${name}!` ``
 `push`, `pop`, `shift`, `unshift`, `insert`, `remove`, `find`, `findIndex`, `contains`,
 `slice`, `join`, `concat`, `reverse`, `first`, `last`, `clear`, `map`, `filter`, `reduce`,
 `every`, `some`, `indexOf`, `lastIndexOf`, `sort`, `fill`, `reserve`, `flat`, `serialize`
+
+`sort`, `reverse`, and `fill` mutate in place and return the same array (chainable): `let top = counts.entries().sort(cmp);`
 
 Typed arrays: `let nums: array<i32> = [1, 2, 3];`
 

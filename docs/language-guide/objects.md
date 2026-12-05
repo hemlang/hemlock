@@ -310,6 +310,37 @@ let k = obj.keys();
 print(k);  // [x, y, name]
 ```
 
+Keys come back in insertion order. `keys()`, `values()`, and `entries()` all use the same order.
+
+#### `obj.values()`
+
+Returns an array of all field values, in the same order as `keys()`:
+
+```hemlock
+let stock = { apples: 3, pears: 1, kiwis: 7 };
+print(stock.values());  // [3, 1, 7]
+
+let total = stock.values().reduce(fn(acc, n) { return acc + n; }, 0);
+print(total);           // 11
+```
+
+#### `obj.entries()`
+
+Returns an array of `[key, value]` pairs, in the same order as `keys()`. Keys are always strings (coerced keys like `map[42]` come back as `"42"`):
+
+```hemlock
+let stock = { apples: 3, pears: 1 };
+print(stock.entries());  // [[apples, 3], [pears, 1]]
+
+for (e in stock.entries()) {
+    print(e[0] + ": " + e[1]);
+}
+```
+
+`values()` and `entries()` return **new arrays**: pushing to or removing from them does not change the object. The values inside are not copied, though. Mutating an array or object value through the result mutates the one stored in the object.
+
+As with every built-in object method, a user-defined method with the same name (for example `fn entries() { ... }`) takes precedence.
+
 #### `obj.has(key)`
 
 Check if an object has a specific field. Accepts string, integer, float, bool, or rune keys (non-string keys are coerced):

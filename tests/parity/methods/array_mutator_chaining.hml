@@ -1,0 +1,19 @@
+// sort(), reverse(), and fill() mutate in place AND return the same array,
+// so they can be chained or assigned.
+let scores = { bob: 7, alice: 9, carol: 3 };
+const ranked = scores.entries().sort(fn(a, b) { return b[1] - a[1]; });
+print(ranked);
+let nums: array<i32> = [3, 1, 2];
+let sorted: array<i32> = nums.sort();
+print(sorted, nums);
+sorted.push(99);
+print(nums);                       // same array
+print([1, 2, 3].reverse().join(","));
+print([0, 0, 0].fill(5));
+print([1, 2, 3].fill(9, 5));       // empty range still returns array
+print([].sort(), [4].sort());
+print([5, 2, 8].sort().reverse().first());
+let r = [2, 1];
+r.sort();                          // statement form still fine
+print(r);
+print("done");

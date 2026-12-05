@@ -277,6 +277,15 @@ arr.reverse();               // [5, 4, 3, 2, 1]
 print(arr);                  // [5, 4, 3, 2, 1] (modified)
 ```
 
+`sort()`, `reverse()`, and `fill()` change the array in place **and** return that same array (not a copy), so they can be chained or assigned:
+
+```hemlock
+let sorted = [3, 1, 2].sort();                  // [1, 2, 3]
+let desc = [3, 1, 2].sort().reverse();          // [3, 2, 1]
+let zeros = [1, 2, 3].fill(0);                  // [0, 0, 0]
+let copy = original.slice(0).sort();            // sort a copy, leave original alone
+```
+
 **`join(delimiter)`** - Join elements into string:
 ```hemlock
 let words = ["hello", "world", "foo"];
@@ -351,7 +360,7 @@ let numbers = [5, 3, 8, 1, 9]
 | `slice(start, end?)` | i32, i32? | array | No | Extract subarray (new array) |
 | `join(delimiter)` | string | string | No | Join into string |
 | `concat(other)` | array | array | No | Concatenate (new array) |
-| `reverse()` | - | void | Yes | Reverse in-place |
+| `reverse()` | - | array (self) | Yes | Reverse in-place, returns the same array |
 | `first()` | - | any | No | Get first element |
 | `last()` | - | any | No | Get last element |
 | `clear()` | - | void | Yes | Remove all elements |
@@ -362,8 +371,8 @@ let numbers = [5, 3, 8, 1, 9]
 | `some(predicate)` | fn | bool | No | True if any element matches |
 | `indexOf(value)` | any | i32 | No | First index of value (-1 if not found) |
 | `lastIndexOf(value)` | any | i32 | No | Last index of value (-1 if not found) |
-| `sort(comparator?)` | fn? | void | Yes | Sort in-place with optional comparator |
-| `fill(value, start?, end?)` | any, i32?, i32? | void | Yes | Fill elements with a value |
+| `sort(comparator?)` | fn? | array (self) | Yes | Sort in-place with optional comparator, returns the same array |
+| `fill(value, start?, end?)` | any, i32?, i32? | array (self) | Yes | Fill elements with a value, returns the same array |
 | `reserve(n)` | i32 | void | Yes | Pre-allocate capacity |
 | `flat()` | - | array | No | Flatten nested arrays by one level |
 | `serialize()` | - | string | No | Serialize array to string representation |
@@ -387,6 +396,24 @@ arr.push(2);   // Grows to capacity 2
 arr.push(3);   // Grows to capacity 4 (doubles)
 arr.push(4);   // Still capacity 4
 arr.push(5);   // Grows to capacity 8 (doubles)
+```
+
+If you know the final size, reserve it once instead of growing repeatedly:
+
+```hemlock
+let squares = [];
+squares.reserve(1000);   // capacity 1000, length still 0
+for (let i = 0; i < 1000; i++) {
+    squares.push(i * i); // no reallocations
+}
+```
+
+There is no array constructor that takes a size, and `fill()` only overwrites elements that already exist. To get an array that already *has* `n` elements (for example a zeroed counter table), reserve and push:
+
+```hemlock
+let counts = [];
+counts.reserve(26);
+for (let i = 0; i < 26; i++) { counts.push(0); }
 ```
 
 ### Value Comparison
@@ -472,7 +499,7 @@ let second = queue.shift();  // 2
 1. **Use methods over direct indexing** - Bounds checking and clarity
 2. **Check bounds** - Direct indexing doesn't bounds-check
 3. **Prefer immutable operations** - Use `slice()` and `concat()` over mutation
-4. **Initialize with capacity** - If you know the size (not currently supported)
+4. **Reserve capacity up front** - If you know roughly how many elements you will push, call `arr.reserve(n)` first to avoid repeated reallocations (see [Array API](../reference/array-api.md#reserve)). `reserve()` only pre-allocates; the length stays the same
 5. **Use `contains()` for membership** - Clearer than manual loops
 6. **Chain methods** - More readable than nested calls
 

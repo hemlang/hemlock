@@ -5,6 +5,7 @@ Hemlock provides a **File object API** for file operations with proper error han
 ## Table of Contents
 
 - [Overview](#overview)
+- [Reading Input and Writing Output](#reading-input-and-writing-output)
 - [Opening Files](#opening-files)
 - [File Methods](#file-methods)
 - [File Properties](#file-properties)
@@ -25,6 +26,143 @@ The File object API provides:
 - **Comprehensive error messages** - Context-aware error reporting
 
 **Important:** Files are not automatically closed. You must call `f.close()` to avoid file descriptor leaks.
+
+## Reading Input and Writing Output
+
+Most scripts just need to read some input and print a result. This section covers that before the full File API below.
+
+### Writing to stdout and stderr
+
+These are global builtins (no import):
+
+| Function | Behavior |
+|----------|----------|
+| `print(a, b, ...)` | Writes the values to stdout, separated by spaces, followed by a newline |
+| `write(a, b, ...)` | Same as `print` but with no trailing newline; flushes immediately |
+| `eprint(a, b, ...)` | Like `print`, but to stderr |
+
+```hemlock
+print("part 1:", 42);      // part 1: 42
+write("working... ");      // no newline
+print("done");             // working... done
+eprint("debug info");      // goes to stderr, not stdout
+```
+
+### Reading a whole file
+
+For one-shot reads and writes, use `read_file` / `write_file` / `append_file` from `@stdlib/fs`. They open, read or write, and close for you:
+
+```hemlock
+import { read_file, write_file, append_file, exists } from "@stdlib/fs";
+
+let text = read_file("input.txt");     // entire file as a string
+write_file("out.txt", "result\n");      // create or truncate
+append_file("log.txt", "another line\n");
+if (exists("input.txt")) { print("found it"); }
+```
+
+`read_file` refuses symbolic links, and that includes `/dev/stdin`. Read stdin with one of the approaches below instead.
+
+### Splitting input into lines
+
+Files usually end with a newline, so a plain `split("\n")` leaves an empty string at the end. Trim first:
+
+```hemlock
+import { read_file } from "@stdlib/fs";
+
+let lines = read_file("input.txt").trim_end().split("\n");
+for (line in lines) {
+    print(line);
+}
+```
+
+Other common shapes:
+
+```hemlock
+// Blank-line-separated blocks
+let blocks = text.trim_end().split("\n\n");
+
+// Whitespace-separated numbers: "3   4" -> [3, 4]
+let nums = line.split(" ")
+    .filter(fn(s) { return s != ""; })   // split on runs of spaces leaves "" entries
+    .map(fn(s) { return i32(s); });
+
+// Character grid: each row becomes an array of runes
+let grid = lines.map(fn(row) { return row.chars(); });
+let cell = grid[0][1];                   // a rune, e.g. '#'
+```
+
+`@stdlib/strings` has helpers for the same jobs. `lines(s)` is `s.split("\n")`, so it keeps the trailing empty string too, and it leaves the `\r` of Windows line endings in place. `words(s)` splits on spaces and drops empty pieces:
+
+```hemlock
+import { words } from "@stdlib/strings";
+
+let nums = words("3   4").map(fn(s) { return i32(s); });   // [3, 4]
+```
+
+### Reading stdin line by line
+
+`read_line()` is a global builtin. It returns the next line **without** its trailing newline, or `null` at end of input. A final line with no newline is still returned:
+
+```hemlock
+let total = 0;
+let line = read_line();
+while (line != null) {
+    total += i32(line);
+    line = read_line();
+}
+print(total);
+```
+
+```bash
+printf '1\n2\n3\n' | hemlock sum.hml   # 6
+```
+
+An empty line comes back as `""`, not `null`, so test against `null` to detect EOF.
+
+### Reading all of stdin at once
+
+Open `/dev/stdin` as a file and read it to the end:
+
+```hemlock
+import { open } from "@stdlib/fs";
+
+let f = open("/dev/stdin", "r");
+let text = f.read();
+f.close();
+
+let lines = text.trim_end().split("\n");
+```
+
+This works with pipes and with `<` redirection on Linux and macOS. `/dev/stdin` does not exist on Windows; use the `read_line()` loop there.
+
+### Taking the input path as an argument
+
+`args` is a global array: `args[0]` is the script path, and the arguments you pass follow it. A common pattern is to read a file when one is given and stdin otherwise:
+
+```hemlock
+import { open, read_file } from "@stdlib/fs";
+
+fn read_input(): string {
+    if (args.length > 1) {
+        return read_file(args[1]);
+    }
+    let f = open("/dev/stdin", "r");
+    let text = f.read();
+    f.close();
+    return text;
+}
+
+let lines = read_input().trim_end().split("\n");
+print("lines:", lines.length);
+```
+
+```bash
+hemlock solve.hml input.txt     # reads input.txt
+hemlock solve.hml < input.txt   # reads stdin
+```
+
+For named flags (`--verbose`, `-o out.txt`), see `@stdlib/args` ([docs](../../stdlib/docs/args.md)).
 
 ## Opening Files
 
@@ -630,7 +768,7 @@ fn read_lines(path: string) {
     let f = open(path, "r");
     try {
         let content = f.read();
-        return content.split("\n");
+        return content.trim_end().split("\n");  // trim so a final newline doesn't add ""
     } finally {
         f.close();
     }

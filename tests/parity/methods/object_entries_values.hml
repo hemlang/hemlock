@@ -1,0 +1,52 @@
+// Object built-in methods: entries() and values()
+// Both preserve insertion order, matching keys().
+
+let counts = { apple: 3, pear: 1 };
+counts["kiwi"] = 7;
+counts[42] = "answer";  // coerced key "42"
+
+print(counts.keys());
+print(counts.values());
+print(counts.entries());
+
+// Iterate key/value pairs
+for (e in counts.entries()) {
+    print(e[0] + " => " + e[1]);
+}
+
+// Pair keys are always strings
+print(typeof(counts.entries()[3][0]));
+
+// values() works with array methods
+let nums = { a: 1, b: 2, c: 3 };
+print(nums.values().reduce(fn(acc, v) { return acc + v; }, 0));
+
+// Empty object
+let empty = {};
+print(empty.entries().length);
+print(empty.values().length);
+
+// Values are shared, not copied: mutating a container value is visible
+let nested = { list: [1, 2], inner: { flag: true } };
+nested.values()[0].push(3);
+nested.entries()[1][1].flag = false;
+print(nested.list);
+print(nested.inner.flag);
+
+// Returned arrays are fresh: mutating them does not change the object
+let ents = nums.entries();
+ents.push(["d", 4]);
+print(nums.keys().length);
+
+// Deleted fields are gone
+nums.delete("b");
+print(nums.entries());
+
+// User-defined methods take precedence over built-ins
+let custom = {
+    x: 1,
+    fn entries() { return "custom entries"; },
+    fn values() { return "custom values"; },
+};
+print(custom.entries());
+print(custom.values());

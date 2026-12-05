@@ -12,6 +12,40 @@
 #include "internal.h"
 #include "expressions_internal.h"
 
+// Classify an operand for the shared operand-type error hints (op_hints.h,
+// included via internal.h)
+HmlOperandKind interp_operand_kind(Value v) {
+    if (v.type == VAL_STRING) return HML_OPERAND_STRING;
+    if (v.type == VAL_RUNE) return HML_OPERAND_RUNE;
+    if (is_integer(v)) return HML_OPERAND_INT;
+    if (is_float(v)) return HML_OPERAND_FLOAT;
+    return HML_OPERAND_OTHER;
+}
+
+static const char *interp_binary_op_symbol(BinaryOp op) {
+    switch (op) {
+        case OP_ADD: return "+";
+        case OP_SUB: return "-";
+        case OP_MUL: return "*";
+        case OP_DIV: return "/";
+        case OP_MOD: return "%";
+        case OP_EQUAL: return "==";
+        case OP_NOT_EQUAL: return "!=";
+        case OP_LESS: return "<";
+        case OP_LESS_EQUAL: return "<=";
+        case OP_GREATER: return ">";
+        case OP_GREATER_EQUAL: return ">=";
+        case OP_AND: return "&&";
+        case OP_OR: return "||";
+        case OP_BIT_AND: return "&";
+        case OP_BIT_OR: return "|";
+        case OP_BIT_XOR: return "^";
+        case OP_BIT_LSHIFT: return "<<";
+        case OP_BIT_RSHIFT: return ">>";
+    }
+    return "?";
+}
+
 // Forward declaration for recursive expression evaluation
 Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx);
 
@@ -590,7 +624,11 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
 
     // Numeric operations
     if (!is_numeric(left) || !is_numeric(right)) {
-        runtime_error(ctx, "Binary operation requires numeric operands");
+        char msg[HML_ERROR_MESSAGE_SIZE];
+        hml_format_binary_operand_error(msg, sizeof(msg), interp_binary_op_symbol(op),
+                                        value_type_name(left.type), value_type_name(right.type),
+                                        interp_operand_kind(left), interp_operand_kind(right));
+        runtime_error(ctx, "%s", msg);
         goto binary_cleanup;
     }
 

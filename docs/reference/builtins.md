@@ -29,6 +29,8 @@ eprint("error!");           // -> stderr
 let name = read_line();     // blocks until input
 ```
 
+`read_line()` strips the trailing newline and returns `null` only at end of input (an empty line is `""`). For reading whole files, all of stdin at once, and splitting input into lines, see [Reading Input and Writing Output](../advanced/file-io.md#reading-input-and-writing-output).
+
 ### Memory Management
 
 | Function | Description |

@@ -12,6 +12,52 @@
 
 #include "builtins_internal.h"
 #include "type_promotion.h"
+#include "hemlock_limits.h"
+#include "op_hints.h"
+
+// Classify an operand for the shared operand-type error hints (op_hints.h)
+static HmlOperandKind rt_operand_kind(HmlValue v) {
+    if (v.type == HML_VAL_STRING) return HML_OPERAND_STRING;
+    if (v.type == HML_VAL_RUNE) return HML_OPERAND_RUNE;
+    if (hml_is_integer(v)) return HML_OPERAND_INT;
+    if (v.type == HML_VAL_F32 || v.type == HML_VAL_F64) return HML_OPERAND_FLOAT;
+    return HML_OPERAND_OTHER;
+}
+
+static const char *rt_binary_op_symbol(HmlBinaryOp op) {
+    switch (op) {
+        case HML_OP_ADD: return "+";
+        case HML_OP_SUB: return "-";
+        case HML_OP_MUL: return "*";
+        case HML_OP_DIV: return "/";
+        case HML_OP_MOD: return "%";
+        case HML_OP_EQUAL: return "==";
+        case HML_OP_NOT_EQUAL: return "!=";
+        case HML_OP_LESS: return "<";
+        case HML_OP_LESS_EQUAL: return "<=";
+        case HML_OP_GREATER: return ">";
+        case HML_OP_GREATER_EQUAL: return ">=";
+        case HML_OP_AND: return "&&";
+        case HML_OP_OR: return "||";
+        case HML_OP_BIT_AND: return "&";
+        case HML_OP_BIT_OR: return "|";
+        case HML_OP_BIT_XOR: return "^";
+        case HML_OP_LSHIFT: return "<<";
+        case HML_OP_RSHIFT: return ">>";
+    }
+    return "?";
+}
+
+// Throws the same "cannot multiply 'string' and 'string' (hint)" message the
+// interpreter and the static checker produce.
+__attribute__((noreturn))
+static void rt_binary_operand_error(HmlBinaryOp op, HmlValue left, HmlValue right) {
+    char msg[HML_ERROR_MESSAGE_SIZE];
+    hml_format_binary_operand_error(msg, sizeof(msg), rt_binary_op_symbol(op),
+                                    hml_typeof_str(left), hml_typeof_str(right),
+                                    rt_operand_kind(left), rt_operand_kind(right));
+    hml_runtime_error("%s", msg);
+}
 
 /* ========== TYPE CONVERSION HELPERS ==========
  *
@@ -328,7 +374,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
             case HML_OP_GREATER:       return hml_val_bool(l > r);
             case HML_OP_GREATER_EQUAL: return hml_val_bool(l >= r);
             default:
-                hml_runtime_error("Invalid operation for rune type");
+                rt_binary_operand_error(op, left, right);
         }
     }
 
@@ -341,7 +387,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
             case HML_OP_GREATER:       return hml_val_bool(cmp > 0);
             case HML_OP_GREATER_EQUAL: return hml_val_bool(cmp >= 0);
             default:
-                hml_runtime_error("Invalid operation for string type");
+                rt_binary_operand_error(op, left, right);
         }
     }
 
@@ -383,7 +429,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
 
     // Numeric operations
     if (!hml_op_numeric(left) || !hml_op_numeric(right)) {
-        hml_runtime_error("Cannot perform numeric operation on non-numeric types");
+        rt_binary_operand_error(op, left, right);
     }
 
     HmlValueType result_type = promote_types(left.type, right.type);
@@ -587,8 +633,13 @@ HmlValue hml_unary_op(HmlUnaryOp op, HmlValue operand) {
             return hml_val_bool(!hml_to_bool(operand));
 
         case HML_UNARY_NEGATE:
-            if (!hml_is_numeric(operand)) {
-                hml_runtime_error("Cannot negate non-numeric type");
+            // hml_is_numeric() admits runes, but -'x' is an error in the
+            // interpreter (runes are not numbers), so reject it here too.
+            if (!hml_is_numeric(operand) || operand.type == HML_VAL_RUNE) {
+                char msg[HML_ERROR_MESSAGE_SIZE];
+                hml_format_negate_operand_error(msg, sizeof(msg), hml_typeof_str(operand),
+                                                rt_operand_kind(operand));
+                hml_runtime_error("%s", msg);
             }
             // Mirrors the interpreter: floats keep their width; signed narrow
             // types wrap in-type; i32/i64 MIN throws (checked arithmetic);

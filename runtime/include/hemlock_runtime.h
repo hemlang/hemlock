@@ -487,6 +487,8 @@ int32_t hml_iter_length(HmlValue v);
 HmlValue hml_object_key_at(HmlValue obj, int index);
 HmlValue hml_object_value_at(HmlValue obj, int index);
 HmlValue hml_object_keys(HmlValue obj);
+HmlValue hml_object_values(HmlValue obj);
+HmlValue hml_object_entries(HmlValue obj);
 
 // ========== SERIALIZATION (JSON) ==========
 

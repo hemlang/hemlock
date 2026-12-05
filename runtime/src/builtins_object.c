@@ -374,3 +374,38 @@ HmlValue hml_object_keys(HmlValue obj) {
     return arr;
 }
 
+// Get all field values of an object as an array (same order as keys())
+HmlValue hml_object_values(HmlValue obj) {
+    if (obj.type != HML_VAL_OBJECT || !obj.as.as_object) {
+        hml_runtime_error("Object has no method 'values'");
+    }
+    HmlObject *o = obj.as.as_object;
+
+    HmlValue arr = hml_val_array();
+    for (int i = 0; i < o->num_fields; i++) {
+        hml_array_push(arr, o->fields[i].value);  // push retains
+    }
+    return arr;
+}
+
+// Get all [key, value] pairs of an object as an array (same order as keys())
+HmlValue hml_object_entries(HmlValue obj) {
+    if (obj.type != HML_VAL_OBJECT || !obj.as.as_object) {
+        hml_runtime_error("Object has no method 'entries'");
+    }
+    HmlObject *o = obj.as.as_object;
+
+    HmlValue arr = hml_val_array();
+    for (int i = 0; i < o->num_fields; i++) {
+        HmlValue pair = hml_val_array();
+        HmlValue key = hml_val_string(o->fields[i].name);
+        hml_array_push(pair, key);
+        hml_release(&key);
+        hml_array_push(pair, o->fields[i].value);
+
+        hml_array_push(arr, pair);
+        hml_release(&pair);  // arr now holds the only reference
+    }
+    return arr;
+}
+

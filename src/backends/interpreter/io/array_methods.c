@@ -377,6 +377,14 @@ int values_equal_loose(Value a, Value b) {
     return values_equal(a, b);
 }
 
+// In-place mutators (sort, reverse, fill) return the receiver itself so calls
+// can be chained. The caller owns the returned value, so take a reference.
+static Value array_method_return_self(Array *arr) {
+    Value self = val_array(arr);
+    value_retain(self);
+    return self;
+}
+
 Value call_array_method(Array *arr, const char *method, Value *args, int num_args, int line, ExecutionContext *ctx) {
     // Fast dispatch by first character to reduce strcmp calls
     switch (method[0]) {
@@ -445,15 +453,13 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
                 return throw_runtime_error(ctx, "sort() argument must be a function");
             }
 
-            if (arr->length <= 1) {
-                return val_null();  // Already sorted
+            if (arr->length > 1) {
+                Value comparator = (num_args == 1) ? args[0] : val_null();
+                if (!array_merge_sort(arr, comparator, num_args == 1, ctx)) {
+                    return val_null();  // Comparator threw, or scratch allocation failed
+                }
             }
-
-            Value comparator = (num_args == 1) ? args[0] : val_null();
-            if (!array_merge_sort(arr, comparator, num_args == 1, ctx)) {
-                return val_null();  // Comparator threw, or scratch allocation failed
-            }
-            return val_null();
+            return array_method_return_self(arr);  // Sorted in place; returned for chaining
         }
         // serialize() - convert array to JSON string
         if (method[1] == 'e' && strcmp(method, "serialize") == 0) {
@@ -664,7 +670,7 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
                 left++;
                 right--;
             }
-            return val_null();
+            return array_method_return_self(arr);  // Reversed in place; returned for chaining
         }
         // reduce(reducer, initial?) - accumulate values into single result
         if (method[1] == 'e' && method[2] == 'd' && strcmp(method, "reduce") == 0) {
@@ -781,7 +787,7 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
             // Clamp values
             if (start < 0) start = 0;
             if (end > arr->length) end = arr->length;
-            if (start >= end) return val_null();  // Nothing to fill
+            if (start >= end) return array_method_return_self(arr);  // Nothing to fill
 
             // Check type constraint
             Value check_result = check_array_element_type_for_method(arr, args[0], ctx);
@@ -795,7 +801,7 @@ Value call_array_method(Array *arr, const char *method, Value *args, int num_arg
                 arr->elements[i] = args[0];
                 value_retain(args[0]);
             }
-            return val_null();
+            return array_method_return_self(arr);  // Filled in place; returned for chaining
         }
         // find(value) - find first occurrence, return index or -1
         if (method[1] == 'i' && method[2] == 'n' && method[3] == 'd' && method[4] == '\0') {
