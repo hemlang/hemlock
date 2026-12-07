@@ -67,6 +67,7 @@ typedef struct {
     char *mangled_name;     // C variable name (module prefix + name)
     int is_function;        // Whether this export is a function
     int num_params;         // Number of parameters (for functions)
+    int has_rest;           // Whether this function has a ...rest parameter
 } ExportedSymbol;
 
 // Import binding: maps local name to mangled name
@@ -77,6 +78,7 @@ typedef struct {
     int is_function;        // Whether this is a function binding
     int num_params;         // Number of parameters (for functions)
     int is_extern;          // Whether this is an extern FFI function
+    int has_rest;           // Whether this function has a ...rest parameter
 } ImportBinding;
 
 // Compiled module tracking
@@ -434,6 +436,8 @@ void codegen_defer_clear(CodegenContext *ctx);
 void codegen_sync_captured_var(CodegenContext *ctx, const char *hml_name, const char *c_name);
 // Shared-env index for reads of a captured local (-1 = read the C local)
 int codegen_captured_var_env_index(CodegenContext *ctx, const char *hml_name);
+// Current closure's _closure_env index for reads/writes of a captured variable (-1 if not captured or shadowed)
+int codegen_current_closure_env_index(CodegenContext *ctx, const char *hml_name);
 
 // Pre-scan a statement tree for defer statements (skips nested functions)
 int codegen_body_has_defer(Stmt *stmt);
@@ -562,7 +566,7 @@ CompiledModule* module_get_cached(CompilerModuleCache *cache, const char *absolu
 // Add an export to a module
 // is_function: 1 if this is a function, 0 otherwise
 // num_params: number of parameters (only meaningful if is_function is 1)
-void module_add_export(CompiledModule *module, const char *name, const char *mangled_name, int is_function, int num_params);
+void module_add_export(CompiledModule *module, const char *name, const char *mangled_name, int is_function, int num_params, int has_rest);
 
 // Find an export in a module by name
 ExportedSymbol* module_find_export(CompiledModule *module, const char *name);

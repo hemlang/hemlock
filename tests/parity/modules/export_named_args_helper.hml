@@ -1,0 +1,13 @@
+// Helper module for testing exported function metadata (param names & rest args)
+
+export fn describe(name, count?: 1, label?: "item") {
+    return name + ":" + count + ":" + label;
+}
+
+export fn sum_all(...nums) {
+    let total = 0;
+    for (let n in nums) {
+        total = total + n;
+    }
+    return total;
+}

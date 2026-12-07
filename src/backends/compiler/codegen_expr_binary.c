@@ -111,6 +111,19 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
 
             if (!op_str) { free(left); free(right); return NULL; }
 
+            // Booleans do NOT coerce to integers in Hemlock (e.g. `1 == true`
+            // and `0 == false` are false). Only emit native C when both
+            // operands are bool and the op is == or !=; otherwise fall back to
+            // hml_binary_op().
+            if (left_type == CHECKED_BOOL || right_type == CHECKED_BOOL) {
+                if (!(left_type == CHECKED_BOOL && right_type == CHECKED_BOOL &&
+                      (expr->as.binary.op == OP_EQUAL || expr->as.binary.op == OP_NOT_EQUAL))) {
+                    free(left);
+                    free(right);
+                    return NULL;
+                }
+            }
+
             // Handle type promotion for mixed types
             CheckedTypeKind result_type = expr_type;
             char *promoted_left = left;

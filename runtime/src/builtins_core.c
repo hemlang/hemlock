@@ -453,7 +453,13 @@ void print_value_to(FILE *out, HmlValue val) {
             fprintf(out, "<channel>");
             break;
         case HML_VAL_FILE:
-            fprintf(out, "<file>");
+            if (!val.as.as_file || val.as.as_file->closed) {
+                fprintf(out, "<file (closed)>");
+            } else {
+                fprintf(out, "<file '%s' mode='%s'>",
+                        val.as.as_file->path ? val.as.as_file->path : "",
+                        val.as.as_file->mode ? val.as.as_file->mode : "");
+            }
             break;
         default:
             fprintf(out, "<unknown>");

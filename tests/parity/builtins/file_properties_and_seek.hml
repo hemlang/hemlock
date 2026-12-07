@@ -1,0 +1,57 @@
+// Regression test: HML_VAL_FILE properties/formatting/seek validation
+// and first-class builtin wrappers with optional arguments.
+
+let pid = __get_pid();
+let path = "/tmp/hml_parity_file_test_" + pid + ".txt";
+let f = __open(path, "w");
+f.write("hello world");
+f.close();
+
+// Re-open via first-class wrapper with 1 arg (default mode "r") and 2 args
+let open_fn = __open;
+let f1 = open_fn(path);
+print(f1.mode);
+print(f1.closed);
+print(f1.path == path);
+print(f1.seek(6));
+print(f1.read(5));
+
+// Invalid seek: negative offset and non-integer type
+let neg_err = false;
+try {
+    f1.seek(-1);
+} catch (e) {
+    neg_err = true;
+}
+print(neg_err);
+
+let type_err = false;
+try {
+    f1.seek("bad");
+} catch (e) {
+    type_err = true;
+}
+print(type_err);
+
+f1.close();
+print(f1.closed);
+print(f1);
+
+// First-class __make_dir (1-arg optional mode) and __exec (1-arg and 2-arg)
+let mk_fn = __make_dir;
+let dir_path = "/tmp/hml_parity_dir_" + pid;
+try {
+    __remove_dir(dir_path);
+} catch (e) {}
+mk_fn(dir_path);
+print(__exists(dir_path));
+__remove_dir(dir_path);
+__remove_file(path);
+
+let exec_fn = __exec;
+let r1 = exec_fn("echo ok");
+print(r1.exit_code);
+print(r1.output.trim());
+let r2 = exec_fn("echo", ["two"]);
+print(r2.exit_code);
+print(r2.output.trim());

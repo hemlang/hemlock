@@ -318,7 +318,7 @@ HmlValue hml_builtin_setenv(HmlClosureEnv *env, HmlValue name, HmlValue value);
 HmlValue hml_builtin_unsetenv(HmlClosureEnv *env, HmlValue name);
 HmlValue hml_builtin_exit(HmlClosureEnv *env, HmlValue code);
 HmlValue hml_builtin_get_pid(HmlClosureEnv *env);
-HmlValue hml_builtin_exec(HmlClosureEnv *env, HmlValue command);
+HmlValue hml_builtin_exec(HmlClosureEnv *env, HmlValue command, HmlValue args_array);
 HmlValue hml_builtin_exec_with_args(HmlClosureEnv *env, HmlValue command, HmlValue args_array);
 HmlValue hml_builtin_exec_argv(HmlClosureEnv *env, HmlValue args_array, HmlValue opts);
 
@@ -961,6 +961,7 @@ typedef enum {
     HML_FFI_F32, HML_FFI_F64,
     HML_FFI_PTR,
     HML_FFI_STRING,
+    HML_FFI_BOOL,
     HML_FFI_STRUCT,  // Struct type (requires struct metadata)
 } HmlFFIType;
 

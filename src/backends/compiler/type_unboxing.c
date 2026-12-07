@@ -151,6 +151,15 @@ void type_check_clear_unboxable(TypeCheckContext *ctx, const char *name) {
     UnboxableVar **prev = &ctx->unboxable_vars;
     for (UnboxableVar *u = ctx->unboxable_vars; u; u = u->next) {
         if (strcmp(u->name, name) == 0) {
+            if (u->force_boxed) {
+                // Keep the force_boxed sentinel so later codegen-time
+                // re-analysis cannot re-unbox this variable.
+                u->native_type = CHECKED_UNKNOWN;
+                u->is_loop_counter = 0;
+                u->is_accumulator = 0;
+                u->is_typed_var = 0;
+                return;
+            }
             // Remove from list
             *prev = u->next;
             free(u->name);
@@ -415,27 +424,34 @@ int is_simple_comparison(Expr *expr, const char *var_name) {
     return 0;
 }
 
-void type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt) {
-    if (!ctx || !stmt || stmt->type != STMT_FOR) return;
+int type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt) {
+    if (!ctx || !stmt || stmt->type != STMT_FOR) return 0;
 
     Stmt *init = stmt->as.for_loop.initializer;
     Expr *cond = stmt->as.for_loop.condition;
     Expr *inc = stmt->as.for_loop.increment;
     Stmt *body = stmt->as.for_loop.body;
 
-    if (!init || init->type != STMT_LET) return;
+    if (!init || init->type != STMT_LET) return 0;
 
     const char *var_name = init->as.let.name;
     Expr *init_value = init->as.let.value;
 
+    // Respect function-level force_boxed decision
+    for (UnboxableVar *u = ctx->unboxable_vars; u; u = u->next) {
+        if (strcmp(u->name, var_name) == 0 && u->force_boxed) {
+            return 0;
+        }
+    }
+
     // Check initializer is an integer literal
     if (!init_value || init_value->type != EXPR_NUMBER || init_value->as.number.is_float || init_value->as.number.is_u64) {
-        return;
+        return 0;
     }
 
     // Check condition is a simple comparison
     if (!is_simple_comparison(cond, var_name)) {
-        return;
+        return 0;
     }
 
     // If the bound is an identifier, verify it is integer-typed (not a float
@@ -446,25 +462,25 @@ void type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt) {
     if (bound->type == EXPR_IDENT) {
         if (stmt_mutates_var(body, bound->as.ident.name) ||
             expr_mutates_var(inc, bound->as.ident.name)) {
-            return;
+            return 0;
         }
         CheckedType *bt = type_check_infer_expr(ctx, bound);
         if (!bt || !(bt->kind == CHECKED_I8 || bt->kind == CHECKED_I16 ||
                      bt->kind == CHECKED_I32 || bt->kind == CHECKED_I64 ||
                      bt->kind == CHECKED_U8 || bt->kind == CHECKED_U16 ||
                      bt->kind == CHECKED_U32)) {
-            return;
+            return 0;
         }
     }
 
     // Check increment is a simple increment
     if (!is_simple_increment(inc, var_name)) {
-        return;
+        return 0;
     }
 
     // Check if variable escapes in the loop body
     if (variable_escapes_in_stmt_internal(body, var_name)) {
-        return;
+        return 0;
     }
 
     // All checks passed - this loop counter can be unboxed!
@@ -475,6 +491,7 @@ void type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt) {
     }
 
     mark_declaration_unboxable(ctx, var_name, native_type, 1, 0);
+    return 1;
 }
 
 // Helper: Check if a statement modifies a variable as an accumulator
@@ -812,6 +829,209 @@ void type_check_analyze_typed_let(TypeCheckContext *ctx, Stmt *stmt,
     mark_declaration_unboxable(ctx, var_name, native_type, 0, 1);
 }
 
+// Type-aware inference helper for checking reassignments to a candidate
+// untyped local variable before it has been marked unboxable.
+static CheckedTypeKind infer_expr_native_type_assuming(TypeCheckContext *ctx, Expr *expr,
+                                                       const char *var_name,
+                                                       CheckedTypeKind assumed_type) {
+    if (!expr) return CHECKED_UNKNOWN;
+    switch (expr->type) {
+        case EXPR_IDENT:
+            if (strcmp(expr->as.ident.name, var_name) == 0) {
+                return assumed_type;
+            }
+            return infer_expr_native_type(ctx, expr);
+        case EXPR_BINARY: {
+            if (expr->as.binary.op == OP_DIV) {
+                return CHECKED_F64;
+            }
+            CheckedTypeKind left = infer_expr_native_type_assuming(ctx, expr->as.binary.left, var_name, assumed_type);
+            CheckedTypeKind right = infer_expr_native_type_assuming(ctx, expr->as.binary.right, var_name, assumed_type);
+            if (left == CHECKED_UNKNOWN || right == CHECKED_UNKNOWN) {
+                return CHECKED_UNKNOWN;
+            }
+            if (expr->as.binary.op >= OP_EQUAL && expr->as.binary.op <= OP_GREATER_EQUAL) {
+                return CHECKED_BOOL;
+            }
+            if (expr->as.binary.op == OP_AND || expr->as.binary.op == OP_OR) {
+                return CHECKED_BOOL;
+            }
+            return checked_promote(left, right);
+        }
+        case EXPR_UNARY:
+            if (expr->as.unary.op == UNARY_NOT) return CHECKED_BOOL;
+            return infer_expr_native_type_assuming(ctx, expr->as.unary.operand, var_name, assumed_type);
+        case EXPR_TERNARY: {
+            CheckedTypeKind t = infer_expr_native_type_assuming(ctx, expr->as.ternary.true_expr, var_name, assumed_type);
+            CheckedTypeKind f = infer_expr_native_type_assuming(ctx, expr->as.ternary.false_expr, var_name, assumed_type);
+            return (t != CHECKED_UNKNOWN && t == f) ? t : CHECKED_UNKNOWN;
+        }
+        default:
+            return infer_expr_native_type(ctx, expr);
+    }
+}
+
+static int has_incompatible_inferred_assignment_expr(TypeCheckContext *ctx, Expr *expr,
+                                                     const char *var_name,
+                                                     CheckedTypeKind expected_type) {
+    if (!expr) return 0;
+
+    switch (expr->type) {
+        case EXPR_ASSIGN:
+            if (strcmp(expr->as.assign.name, var_name) == 0) {
+                if (!is_unboxable_expr(expr->as.assign.value)) {
+                    return 1;
+                }
+                CheckedTypeKind rhs_type = infer_expr_native_type_assuming(
+                    ctx, expr->as.assign.value, var_name, expected_type);
+                if (rhs_type != expected_type) {
+                    return 1;
+                }
+            }
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.assign.value, var_name, expected_type);
+
+        case EXPR_PREFIX_INC:
+        case EXPR_PREFIX_DEC:
+            if (expected_type == CHECKED_BOOL &&
+                expr->as.prefix_inc.operand &&
+                expr->as.prefix_inc.operand->type == EXPR_IDENT &&
+                strcmp(expr->as.prefix_inc.operand->as.ident.name, var_name) == 0) {
+                return 1;
+            }
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.prefix_inc.operand, var_name, expected_type);
+
+        case EXPR_POSTFIX_INC:
+        case EXPR_POSTFIX_DEC:
+            if (expected_type == CHECKED_BOOL &&
+                expr->as.postfix_inc.operand &&
+                expr->as.postfix_inc.operand->type == EXPR_IDENT &&
+                strcmp(expr->as.postfix_inc.operand->as.ident.name, var_name) == 0) {
+                return 1;
+            }
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.postfix_inc.operand, var_name, expected_type);
+
+        case EXPR_BINARY:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.binary.left, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.binary.right, var_name, expected_type);
+
+        case EXPR_UNARY:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.unary.operand, var_name, expected_type);
+
+        case EXPR_CALL:
+            if (has_incompatible_inferred_assignment_expr(ctx, expr->as.call.func, var_name, expected_type)) return 1;
+            for (int i = 0; i < expr->as.call.num_args; i++) {
+                if (has_incompatible_inferred_assignment_expr(ctx, expr->as.call.args[i], var_name, expected_type)) return 1;
+            }
+            return 0;
+
+        case EXPR_TERNARY:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.ternary.condition, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.ternary.true_expr, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.ternary.false_expr, var_name, expected_type);
+
+        case EXPR_INDEX:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.index.object, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.index.index, var_name, expected_type);
+
+        case EXPR_INDEX_ASSIGN:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.index_assign.object, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.index_assign.index, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.index_assign.value, var_name, expected_type);
+
+        case EXPR_SET_PROPERTY:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.set_property.object, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_expr(ctx, expr->as.set_property.value, var_name, expected_type);
+
+        case EXPR_GET_PROPERTY:
+            return has_incompatible_inferred_assignment_expr(ctx, expr->as.get_property.object, var_name, expected_type);
+
+        default:
+            return 0;
+    }
+}
+
+static int has_incompatible_inferred_assignment_stmt(TypeCheckContext *ctx, Stmt *stmt,
+                                                     const char *var_name,
+                                                     CheckedTypeKind expected_type) {
+    if (!stmt) return 0;
+
+    switch (stmt->type) {
+        case STMT_EXPR:
+            return has_incompatible_inferred_assignment_expr(ctx, stmt->as.expr, var_name, expected_type);
+
+        case STMT_LET:
+            return stmt->as.let.value ? has_incompatible_inferred_assignment_expr(ctx, stmt->as.let.value, var_name, expected_type) : 0;
+
+        case STMT_CONST:
+            return stmt->as.const_stmt.value ? has_incompatible_inferred_assignment_expr(ctx, stmt->as.const_stmt.value, var_name, expected_type) : 0;
+
+        case STMT_RETURN:
+            return stmt->as.return_stmt.value ? has_incompatible_inferred_assignment_expr(ctx, stmt->as.return_stmt.value, var_name, expected_type) : 0;
+
+        case STMT_THROW:
+            return stmt->as.throw_stmt.value ? has_incompatible_inferred_assignment_expr(ctx, stmt->as.throw_stmt.value, var_name, expected_type) : 0;
+
+        case STMT_DEFER:
+            return has_incompatible_inferred_assignment_expr(ctx, stmt->as.defer_stmt.call, var_name, expected_type);
+
+        case STMT_BLOCK:
+            for (int i = 0; i < stmt->as.block.count; i++) {
+                if (has_incompatible_inferred_assignment_stmt(ctx, stmt->as.block.statements[i], var_name, expected_type)) {
+                    return 1;
+                }
+            }
+            return 0;
+
+        case STMT_IF:
+            return has_incompatible_inferred_assignment_expr(ctx, stmt->as.if_stmt.condition, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_stmt(ctx, stmt->as.if_stmt.then_branch, var_name, expected_type) ||
+                   (stmt->as.if_stmt.else_branch &&
+                    has_incompatible_inferred_assignment_stmt(ctx, stmt->as.if_stmt.else_branch, var_name, expected_type));
+
+        case STMT_WHILE:
+            return has_incompatible_inferred_assignment_expr(ctx, stmt->as.while_stmt.condition, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_stmt(ctx, stmt->as.while_stmt.body, var_name, expected_type);
+
+        case STMT_LOOP:
+            return has_incompatible_inferred_assignment_stmt(ctx, stmt->as.loop_stmt.body, var_name, expected_type);
+
+        case STMT_FOR:
+            return (stmt->as.for_loop.initializer && has_incompatible_inferred_assignment_stmt(ctx, stmt->as.for_loop.initializer, var_name, expected_type)) ||
+                   (stmt->as.for_loop.condition && has_incompatible_inferred_assignment_expr(ctx, stmt->as.for_loop.condition, var_name, expected_type)) ||
+                   (stmt->as.for_loop.increment && has_incompatible_inferred_assignment_expr(ctx, stmt->as.for_loop.increment, var_name, expected_type)) ||
+                   has_incompatible_inferred_assignment_stmt(ctx, stmt->as.for_loop.body, var_name, expected_type);
+
+        case STMT_FOR_IN:
+            return has_incompatible_inferred_assignment_expr(ctx, stmt->as.for_in.iterable, var_name, expected_type) ||
+                   has_incompatible_inferred_assignment_stmt(ctx, stmt->as.for_in.body, var_name, expected_type);
+
+        case STMT_TRY:
+            return has_incompatible_inferred_assignment_stmt(ctx, stmt->as.try_stmt.try_block, var_name, expected_type) ||
+                   (stmt->as.try_stmt.catch_block &&
+                    has_incompatible_inferred_assignment_stmt(ctx, stmt->as.try_stmt.catch_block, var_name, expected_type)) ||
+                   (stmt->as.try_stmt.finally_block &&
+                    has_incompatible_inferred_assignment_stmt(ctx, stmt->as.try_stmt.finally_block, var_name, expected_type));
+
+        case STMT_SWITCH:
+            if (has_incompatible_inferred_assignment_expr(ctx, stmt->as.switch_stmt.expr, var_name, expected_type)) {
+                return 1;
+            }
+            for (int i = 0; i < stmt->as.switch_stmt.num_cases; i++) {
+                if (stmt->as.switch_stmt.case_values[i] &&
+                    has_incompatible_inferred_assignment_expr(ctx, stmt->as.switch_stmt.case_values[i], var_name, expected_type)) {
+                    return 1;
+                }
+                if (has_incompatible_inferred_assignment_stmt(ctx, stmt->as.switch_stmt.case_bodies[i], var_name, expected_type)) {
+                    return 1;
+                }
+            }
+            return 0;
+
+        default:
+            return 0;
+    }
+}
+
 // Analyze an untyped let statement for inferred type unboxing
 // This enables unboxing for patterns like: let x = 42; let sum = a + b;
 static void type_check_analyze_inferred_let(TypeCheckContext *ctx, Stmt *stmt,
@@ -848,7 +1068,7 @@ static void type_check_analyze_inferred_let(TypeCheckContext *ctx, Stmt *stmt,
             if (variable_escapes_in_stmt_internal(containing_block->as.block.statements[i], var_name)) {
                 return;
             }
-            if (has_incompatible_assignment_stmt(containing_block->as.block.statements[i], var_name)) {
+            if (has_incompatible_inferred_assignment_stmt(ctx, containing_block->as.block.statements[i], var_name, native_type)) {
                 return;
             }
         }

@@ -422,7 +422,7 @@ int type_check_is_accumulator(TypeCheckContext *ctx, const char *name);
 int type_check_is_typed_var(TypeCheckContext *ctx, const char *name);
 
 // Analyze a for-loop and detect unboxable loop counters
-void type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt);
+int type_check_analyze_for_loop(TypeCheckContext *ctx, Stmt *stmt);
 
 // Analyze a while-loop for unboxable accumulators
 void type_check_analyze_while_loop(TypeCheckContext *ctx, Stmt *stmt);

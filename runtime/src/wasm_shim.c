@@ -146,9 +146,12 @@ HmlValue hml_builtin_get_pid(HmlClosureEnv *env) {
     return hml_get_pid();
 }
 
-HmlValue hml_builtin_exec(HmlClosureEnv *env, HmlValue command) {
+HmlValue hml_builtin_exec(HmlClosureEnv *env, HmlValue command, HmlValue args_array) {
     (void)env;
-    return hml_exec(command);
+    if (args_array.type == HML_VAL_NULL) {
+        return hml_exec(command);
+    }
+    return hml_exec_with_args(command, args_array);
 }
 
 HmlValue hml_builtin_exec_with_args(HmlClosureEnv *env, HmlValue command, HmlValue args_array) {

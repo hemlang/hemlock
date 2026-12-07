@@ -715,11 +715,17 @@ void find_free_vars_stmt(Stmt *stmt, Scope *local_scope, FreeVarSet *free_vars) 
         case STMT_TRY:
             find_free_vars_stmt(stmt->as.try_stmt.try_block, local_scope, free_vars);
             if (stmt->as.try_stmt.catch_block) {
-                // NOTE: Do NOT add catch param to scope here. If a closure inside
-                // the catch block references the catch param, it must be detected
-                // as a free variable so it gets captured in the closure environment.
-                // The catch param only exists as a C local in the catch block.
-                find_free_vars_stmt(stmt->as.try_stmt.catch_block, local_scope, free_vars);
+                // Bind catch_param in a child scope for the catch block so a
+                // closure containing try/catch(e) does not spuriously capture
+                // its own catch variable from the enclosing function. Nested
+                // closures *inside* catch_block start with their own fresh
+                // scope and still see catch_param as free.
+                Scope *catch_scope = scope_new(local_scope);
+                if (stmt->as.try_stmt.catch_param) {
+                    scope_add_var(catch_scope, stmt->as.try_stmt.catch_param);
+                }
+                find_free_vars_stmt(stmt->as.try_stmt.catch_block, catch_scope, free_vars);
+                scope_free(catch_scope);
             }
             if (stmt->as.try_stmt.finally_block) {
                 find_free_vars_stmt(stmt->as.try_stmt.finally_block, local_scope, free_vars);

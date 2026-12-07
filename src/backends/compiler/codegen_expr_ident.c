@@ -322,7 +322,7 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "__sleep") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_sleep, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__main_loop") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_main_loop, 2, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_main_loop, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__main_loop_stop") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_main_loop_stop, 0, 0, 0);", result);
     // Handle datetime functions (builtins)
@@ -342,7 +342,7 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "__unsetenv") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_unsetenv, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__exit") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exit, 1, 1, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exit, 1, 0, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__get_pid") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_get_pid, 0, 0, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__getppid") == 0) {
@@ -356,7 +356,7 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "__getegid") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_getegid, 0, 0, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__exec") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exec, 1, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exec, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__exec_argv") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exec_argv, 2, 1, 0);", result);
     // Handle process functions (builtins)
@@ -367,7 +367,7 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "__wait") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_wait, 0, 0, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__waitpid") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_waitpid, 2, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_waitpid, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__posix_spawn") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_posix_spawn, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__abort") == 0) {
@@ -406,7 +406,7 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_file_stat, 1, 1, 0);", result);
     // Handle directory functions (builtins)
     } else if (strcmp(expr->as.ident.name, "__make_dir") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_make_dir, 2, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_make_dir, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__remove_dir") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_remove_dir, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__list_dir") == 0) {
@@ -579,9 +579,9 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_poll, 2, 2, 0);", result);
     // File I/O builtins
     } else if (strcmp(expr->as.ident.name, "__open") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_open, 2, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_open, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__open_fd") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_open_fd, 2, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_open_fd, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__fileno") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_fileno, 1, 1, 0);", result);
     // Debug builtins
@@ -606,7 +606,7 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_string_concat_many, 1, 1, 0);", result);
     // Exec builtins
     } else if (strcmp(expr->as.ident.name, "__exec") == 0) {
-        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exec, 1, 2, 0);", result);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exec, 2, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__exec_argv") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_exec_argv, 2, 1, 0);", result);
     // Atomic operations (i32)
@@ -751,6 +751,13 @@ handle_variable:
             if (cap_idx >= 0) {
                 codegen_writeln(ctx, "HmlValue %s = hml_closure_env_get(%s, %d);",
                               result, ctx->shared_env_name, cap_idx);
+                // hml_closure_env_get already retains - skip the common retain below
+                return result;
+            }
+            int closure_idx = codegen_current_closure_env_index(ctx, expr->as.ident.name);
+            if (closure_idx >= 0) {
+                codegen_writeln(ctx, "HmlValue %s = hml_closure_env_get(_closure_env, %d);",
+                              result, closure_idx);
                 // hml_closure_env_get already retains - skip the common retain below
                 return result;
             }
