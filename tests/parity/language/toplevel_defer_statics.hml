@@ -1,0 +1,16 @@
+// Top-level defers must execute before top-level static variables are released.
+let state = {
+    name: "resource",
+    steps: [],
+    record: fn(msg) {
+        self.steps.push(msg);
+        print(self.name + ": " + msg);
+    }
+};
+
+let arr = [10, 20, 30];
+
+defer state.record("cleanup 1 len=" + typeof(arr.length) + " " + arr.length);
+defer state.record("cleanup 2");
+
+state.record("body");

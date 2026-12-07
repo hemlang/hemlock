@@ -412,6 +412,108 @@ typedef HmlValue (*HmlFn6)(HmlClosureEnv*, HmlValue, HmlValue, HmlValue, HmlValu
 typedef HmlValue (*HmlFn7)(HmlClosureEnv*, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue);
 typedef HmlValue (*HmlFn8)(HmlClosureEnv*, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue);
 
+// Maximum arguments supported by indirect closure/method dispatch
+// (matches HML_MAX_FUNCTION_PARAMS = 64 plus optional rest parameter).
+#define HML_MAX_INDIRECT_ARGS 65
+
+#define HML_P1  HmlValue
+#define HML_P2  HmlValue, HmlValue
+#define HML_P3  HmlValue, HmlValue, HmlValue
+#define HML_P4  HmlValue, HmlValue, HmlValue, HmlValue
+#define HML_P5  HmlValue, HmlValue, HmlValue, HmlValue, HmlValue
+#define HML_P6  HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue
+#define HML_P7  HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue
+#define HML_P8  HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue, HmlValue
+#define HML_P16 HML_P8, HML_P8
+#define HML_P24 HML_P16, HML_P8
+#define HML_P32 HML_P16, HML_P16
+#define HML_P40 HML_P32, HML_P8
+#define HML_P48 HML_P32, HML_P16
+#define HML_P56 HML_P48, HML_P8
+#define HML_P64 HML_P32, HML_P32
+
+#define HML_A1(a, o)  a[(o)+0]
+#define HML_A2(a, o)  a[(o)+0], a[(o)+1]
+#define HML_A3(a, o)  a[(o)+0], a[(o)+1], a[(o)+2]
+#define HML_A4(a, o)  a[(o)+0], a[(o)+1], a[(o)+2], a[(o)+3]
+#define HML_A5(a, o)  a[(o)+0], a[(o)+1], a[(o)+2], a[(o)+3], a[(o)+4]
+#define HML_A6(a, o)  a[(o)+0], a[(o)+1], a[(o)+2], a[(o)+3], a[(o)+4], a[(o)+5]
+#define HML_A7(a, o)  a[(o)+0], a[(o)+1], a[(o)+2], a[(o)+3], a[(o)+4], a[(o)+5], a[(o)+6]
+#define HML_A8(a, o)  a[(o)+0], a[(o)+1], a[(o)+2], a[(o)+3], a[(o)+4], a[(o)+5], a[(o)+6], a[(o)+7]
+#define HML_A16(a, o) HML_A8(a, o), HML_A8(a, (o)+8)
+#define HML_A24(a, o) HML_A16(a, o), HML_A8(a, (o)+16)
+#define HML_A32(a, o) HML_A16(a, o), HML_A16(a, (o)+16)
+#define HML_A40(a, o) HML_A32(a, o), HML_A8(a, (o)+32)
+#define HML_A48(a, o) HML_A32(a, o), HML_A16(a, (o)+32)
+#define HML_A56(a, o) HML_A48(a, o), HML_A8(a, (o)+48)
+#define HML_A64(a, o) HML_A32(a, o), HML_A32(a, (o)+32)
+
+// Cold path: dispatch indirect calls with 9..65 parameters (up to HML_MAX_FUNCTION_PARAMS + rest)
+static __attribute__((noinline))
+HmlValue hml_invoke_wide(void *fn_ptr, HmlClosureEnv *env, const HmlValue *a, int n) {
+    switch (n) {
+        case  9: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P1))fn_ptr)(env, HML_A8(a,0),  HML_A1(a,8));
+        case 10: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P2))fn_ptr)(env, HML_A8(a,0),  HML_A2(a,8));
+        case 11: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P3))fn_ptr)(env, HML_A8(a,0),  HML_A3(a,8));
+        case 12: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P4))fn_ptr)(env, HML_A8(a,0),  HML_A4(a,8));
+        case 13: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P5))fn_ptr)(env, HML_A8(a,0),  HML_A5(a,8));
+        case 14: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P6))fn_ptr)(env, HML_A8(a,0),  HML_A6(a,8));
+        case 15: return ((HmlValue (*)(HmlClosureEnv*, HML_P8,  HML_P7))fn_ptr)(env, HML_A8(a,0),  HML_A7(a,8));
+        case 16: return ((HmlValue (*)(HmlClosureEnv*, HML_P16))fn_ptr)(env, HML_A16(a,0));
+        case 17: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P1))fn_ptr)(env, HML_A16(a,0), HML_A1(a,16));
+        case 18: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P2))fn_ptr)(env, HML_A16(a,0), HML_A2(a,16));
+        case 19: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P3))fn_ptr)(env, HML_A16(a,0), HML_A3(a,16));
+        case 20: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P4))fn_ptr)(env, HML_A16(a,0), HML_A4(a,16));
+        case 21: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P5))fn_ptr)(env, HML_A16(a,0), HML_A5(a,16));
+        case 22: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P6))fn_ptr)(env, HML_A16(a,0), HML_A6(a,16));
+        case 23: return ((HmlValue (*)(HmlClosureEnv*, HML_P16, HML_P7))fn_ptr)(env, HML_A16(a,0), HML_A7(a,16));
+        case 24: return ((HmlValue (*)(HmlClosureEnv*, HML_P24))fn_ptr)(env, HML_A24(a,0));
+        case 25: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P1))fn_ptr)(env, HML_A24(a,0), HML_A1(a,24));
+        case 26: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P2))fn_ptr)(env, HML_A24(a,0), HML_A2(a,24));
+        case 27: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P3))fn_ptr)(env, HML_A24(a,0), HML_A3(a,24));
+        case 28: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P4))fn_ptr)(env, HML_A24(a,0), HML_A4(a,24));
+        case 29: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P5))fn_ptr)(env, HML_A24(a,0), HML_A5(a,24));
+        case 30: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P6))fn_ptr)(env, HML_A24(a,0), HML_A6(a,24));
+        case 31: return ((HmlValue (*)(HmlClosureEnv*, HML_P24, HML_P7))fn_ptr)(env, HML_A24(a,0), HML_A7(a,24));
+        case 32: return ((HmlValue (*)(HmlClosureEnv*, HML_P32))fn_ptr)(env, HML_A32(a,0));
+        case 33: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P1))fn_ptr)(env, HML_A32(a,0), HML_A1(a,32));
+        case 34: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P2))fn_ptr)(env, HML_A32(a,0), HML_A2(a,32));
+        case 35: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P3))fn_ptr)(env, HML_A32(a,0), HML_A3(a,32));
+        case 36: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P4))fn_ptr)(env, HML_A32(a,0), HML_A4(a,32));
+        case 37: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P5))fn_ptr)(env, HML_A32(a,0), HML_A5(a,32));
+        case 38: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P6))fn_ptr)(env, HML_A32(a,0), HML_A6(a,32));
+        case 39: return ((HmlValue (*)(HmlClosureEnv*, HML_P32, HML_P7))fn_ptr)(env, HML_A32(a,0), HML_A7(a,32));
+        case 40: return ((HmlValue (*)(HmlClosureEnv*, HML_P40))fn_ptr)(env, HML_A40(a,0));
+        case 41: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P1))fn_ptr)(env, HML_A40(a,0), HML_A1(a,40));
+        case 42: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P2))fn_ptr)(env, HML_A40(a,0), HML_A2(a,40));
+        case 43: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P3))fn_ptr)(env, HML_A40(a,0), HML_A3(a,40));
+        case 44: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P4))fn_ptr)(env, HML_A40(a,0), HML_A4(a,40));
+        case 45: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P5))fn_ptr)(env, HML_A40(a,0), HML_A5(a,40));
+        case 46: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P6))fn_ptr)(env, HML_A40(a,0), HML_A6(a,40));
+        case 47: return ((HmlValue (*)(HmlClosureEnv*, HML_P40, HML_P7))fn_ptr)(env, HML_A40(a,0), HML_A7(a,40));
+        case 48: return ((HmlValue (*)(HmlClosureEnv*, HML_P48))fn_ptr)(env, HML_A48(a,0));
+        case 49: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P1))fn_ptr)(env, HML_A48(a,0), HML_A1(a,48));
+        case 50: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P2))fn_ptr)(env, HML_A48(a,0), HML_A2(a,48));
+        case 51: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P3))fn_ptr)(env, HML_A48(a,0), HML_A3(a,48));
+        case 52: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P4))fn_ptr)(env, HML_A48(a,0), HML_A4(a,48));
+        case 53: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P5))fn_ptr)(env, HML_A48(a,0), HML_A5(a,48));
+        case 54: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P6))fn_ptr)(env, HML_A48(a,0), HML_A6(a,48));
+        case 55: return ((HmlValue (*)(HmlClosureEnv*, HML_P48, HML_P7))fn_ptr)(env, HML_A48(a,0), HML_A7(a,48));
+        case 56: return ((HmlValue (*)(HmlClosureEnv*, HML_P56))fn_ptr)(env, HML_A56(a,0));
+        case 57: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P1))fn_ptr)(env, HML_A56(a,0), HML_A1(a,56));
+        case 58: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P2))fn_ptr)(env, HML_A56(a,0), HML_A2(a,56));
+        case 59: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P3))fn_ptr)(env, HML_A56(a,0), HML_A3(a,56));
+        case 60: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P4))fn_ptr)(env, HML_A56(a,0), HML_A4(a,56));
+        case 61: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P5))fn_ptr)(env, HML_A56(a,0), HML_A5(a,56));
+        case 62: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P6))fn_ptr)(env, HML_A56(a,0), HML_A6(a,56));
+        case 63: return ((HmlValue (*)(HmlClosureEnv*, HML_P56, HML_P7))fn_ptr)(env, HML_A56(a,0), HML_A7(a,56));
+        case 64: return ((HmlValue (*)(HmlClosureEnv*, HML_P64))fn_ptr)(env, HML_A64(a,0));
+        case 65: return ((HmlValue (*)(HmlClosureEnv*, HML_P64, HML_P1))fn_ptr)(env, HML_A64(a,0), HML_A1(a,64));
+        default:
+            hml_runtime_error("Functions with more than %d arguments not supported", HML_MAX_INDIRECT_ARGS);
+    }
+}
+
 // Hot path: dispatch function call with optimized branching.
 // This is the raw dispatch that ignores any bound 'self' on the callee;
 // hml_call_method uses it directly after setting hml_self itself (an explicit
@@ -461,6 +563,12 @@ HmlValue hml_call_function_no_bind(HmlValue fn, HmlValue *args, int num_args) {
         // Handle rest parameter: collect extra args into array
         // Function actually takes num_params + 1 params (last is rest array)
         if (has_rest_param) {
+            int total_params = num_params + 1;  // Regular params + rest array
+            if (__builtin_expect(total_params > HML_MAX_INDIRECT_ARGS, 0)) {
+                hml_runtime_error("Functions with more than %d regular parameters + rest not supported",
+                                  HML_MAX_INDIRECT_ARGS - 1);
+            }
+
             HmlValue rest_array = hml_val_array();
             if (args != NULL) {
                 for (int i = num_params; i < num_args; i++) {
@@ -469,8 +577,7 @@ HmlValue hml_call_function_no_bind(HmlValue fn, HmlValue *args, int num_args) {
             }
 
             // Prepare padded args with rest array as last param
-            HmlValue padded_args[8];
-            int total_params = num_params + 1;  // Regular params + rest array
+            HmlValue padded_args[HML_MAX_INDIRECT_ARGS];
 
             // Copy provided args up to num_params
             int copy_count = (num_args < num_params) ? num_args : num_params;
@@ -497,8 +604,8 @@ HmlValue hml_call_function_no_bind(HmlValue fn, HmlValue *args, int num_args) {
                 case 7: result = ((HmlFn7)fn_ptr)(env, padded_args[0], padded_args[1], padded_args[2], padded_args[3], padded_args[4], padded_args[5], padded_args[6]); break;
                 case 8: result = ((HmlFn8)fn_ptr)(env, padded_args[0], padded_args[1], padded_args[2], padded_args[3], padded_args[4], padded_args[5], padded_args[6], padded_args[7]); break;
                 default:
-                    hml_runtime_error("Functions with more than 7 regular parameters + rest not supported");
-                    result = hml_val_null();
+                    result = hml_invoke_wide(fn_ptr, env, padded_args, total_params);
+                    break;
             }
             hml_release(&rest_array);
             return result;
@@ -517,11 +624,16 @@ HmlValue hml_call_function_no_bind(HmlValue fn, HmlValue *args, int num_args) {
                 case 6: return ((HmlFn6)fn_ptr)(env, args[0], args[1], args[2], args[3], args[4], args[5]);
                 case 7: return ((HmlFn7)fn_ptr)(env, args[0], args[1], args[2], args[3], args[4], args[5], args[6]);
                 case 8: return ((HmlFn8)fn_ptr)(env, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
+                default: return hml_invoke_wide(fn_ptr, env, args, num_params);
             }
         }
 
+        if (__builtin_expect(num_params > HML_MAX_INDIRECT_ARGS, 0)) {
+            hml_runtime_error("Functions with more than %d arguments not supported", HML_MAX_INDIRECT_ARGS);
+        }
+
         // Slow path: need to pad args with nulls for optional parameters
-        HmlValue padded_args[8];
+        HmlValue padded_args[HML_MAX_INDIRECT_ARGS];
 
         // Copy provided args (use memcpy for larger copies)
         if (num_args <= 4) {
@@ -547,7 +659,7 @@ HmlValue hml_call_function_no_bind(HmlValue fn, HmlValue *args, int num_args) {
             case 7: return ((HmlFn7)fn_ptr)(env, padded_args[0], padded_args[1], padded_args[2], padded_args[3], padded_args[4], padded_args[5], padded_args[6]);
             case 8: return ((HmlFn8)fn_ptr)(env, padded_args[0], padded_args[1], padded_args[2], padded_args[3], padded_args[4], padded_args[5], padded_args[6], padded_args[7]);
             default:
-                hml_runtime_error("Functions with more than 8 arguments not supported");
+                return hml_invoke_wide(fn_ptr, env, padded_args, num_params);
         }
     }
 

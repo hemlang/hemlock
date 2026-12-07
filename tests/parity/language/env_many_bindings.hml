@@ -1,0 +1,45 @@
+// Regression test: environments with >32 bindings (borrowed_flags bitmask width).
+// Exercises env_define_param (>=32 params), env_bind_self (slot >=32),
+// and env_define_borrowed + env_clear (>=32 locals in a loop).
+
+fn sum36(p01, p02, p03, p04, p05, p06, p07, p08, p09, p10,
+         p11, p12, p13, p14, p15, p16, p17, p18, p19, p20,
+         p21, p22, p23, p24, p25, p26, p27, p28, p29, p30,
+         p31, p32, p33, p34, p35, p36) {
+    return p01 + p02 + p03 + p04 + p05 + p06 + p07 + p08 + p09 + p10 +
+           p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + p20 +
+           p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + p30 +
+           p31 + p32 + p33 + p34 + p35 + p36;
+}
+
+print(sum36(1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+            11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+            31, 32, 33, 34, 35, 36));
+
+let holder = {
+    base: 100,
+    add34: fn(a01, a02, a03, a04, a05, a06, a07, a08, a09, a10,
+              a11, a12, a13, a14, a15, a16, a17, a18, a19, a20,
+              a21, a22, a23, a24, a25, a26, a27, a28, a29, a30,
+              a31, a32, a33, a34) {
+        return self.base + a01 + a32 + a33 + a34;
+    }
+};
+
+print(holder.add34(1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+                   11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                   21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+                   31, 32, 33, 34));
+
+let acc = 0;
+for (let iter = 0; iter < 3; iter++) {
+    let v01 = 1; let v02 = 1; let v03 = 1; let v04 = 1; let v05 = 1; let v06 = 1;
+    let v07 = 1; let v08 = 1; let v09 = 1; let v10 = 1; let v11 = 1; let v12 = 1;
+    let v13 = 1; let v14 = 1; let v15 = 1; let v16 = 1; let v17 = 1; let v18 = 1;
+    let v19 = 1; let v20 = 1; let v21 = 1; let v22 = 1; let v23 = 1; let v24 = 1;
+    let v25 = 1; let v26 = 1; let v27 = 1; let v28 = 1; let v29 = 1; let v30 = 1;
+    let v31 = 1; let v32 = 1; let v33 = 1; let v34 = 1; let v35 = 1; let v36 = 1;
+    acc = acc + v01 + v32 + v33 + v34 + v35 + v36;
+}
+print(acc);

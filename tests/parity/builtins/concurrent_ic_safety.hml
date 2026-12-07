@@ -1,0 +1,44 @@
+// Regression test: concurrent tasks executing shared AST inline cache sites
+// (method dispatch, object property ++/--, optional chaining, closure param hashes).
+
+async fn worker(id: i32): i32 {
+    let obj = {
+        count: id,
+        extra: 10,
+        bump: fn(delta: i32): i32 {
+            return self.count + delta;
+        }
+    };
+
+    let sum = 0;
+    let i = 0;
+    while (i < 20) {
+        ++obj.count;
+        obj.count++;
+        --obj.count;
+        let prev = obj.count--;
+        let opt = obj?.extra;
+        let k = obj.keys();
+        let adder = fn(a: i32, b: i32): i32 {
+            return a + b;
+        };
+        sum = sum + adder(obj.bump(0), opt) + k.length - prev + id;
+        i = i + 1;
+    }
+    return sum;
+}
+
+let tasks = [];
+let t = 0;
+while (t < 8) {
+    tasks.push(spawn(worker, t));
+    t = t + 1;
+}
+
+let total = 0;
+let j = 0;
+while (j < tasks.length) {
+    total = total + join(tasks[j]);
+    j = j + 1;
+}
+print(total);

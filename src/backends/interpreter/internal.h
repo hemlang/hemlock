@@ -212,8 +212,50 @@ void object_hash_build(Object *obj);  // Eagerly build hash table for populated 
 // spawned. The per-AST-node property inline cache is shared across all
 // spawned task threads and is unsynchronized; once concurrency is
 // possible the cache fast-path must be bypassed. Accessed via
-// __atomic_* (SEQ_CST). Defined in builtins/concurrency.c.
+// __atomic_* (ACQUIRE/SEQ_CST). Defined in builtins/concurrency.c.
 extern int g_interp_has_spawned;
+
+// Look up a property on an object using the AST node's inline cache when
+// single-threaded, or a race-free direct hash lookup once any task has spawned.
+static inline int object_lookup_field_ic(Object *obj, const char *property, PropertyIC *ic) {
+    if (__atomic_load_n(&g_interp_has_spawned, __ATOMIC_ACQUIRE)) {
+        return object_lookup_field_with_hash(obj, property, hash_string(property));
+    }
+
+    if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
+        ic->cached_object == (void*)obj &&
+        ic->cached_field_index >= 0) {
+        if (object_validate_ic(obj, ic->cached_field_index, property)) {
+            return ic->cached_field_index;
+        }
+        ic->ic_state = HML_IC_STATE_UNINITIALIZED;
+        ic->cached_object = NULL;
+        ic->cached_field_index = -1;
+    }
+
+    if (ic->cached_hash == 0) {
+        ic->cached_hash = hash_string(property);
+    }
+    int idx = object_lookup_field_with_hash(obj, property, ic->cached_hash);
+
+    if (idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
+        if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
+            ic->cached_object = (void*)obj;
+            ic->cached_field_index = idx;
+            ic->ic_state = HML_IC_STATE_MONOMORPHIC;
+            ic->miss_count = 0;
+        } else if (ic->cached_object != (void*)obj) {
+            ic->miss_count++;
+            if (ic->miss_count >= HML_IC_MAX_MISSES) {
+                ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
+            } else {
+                ic->cached_object = (void*)obj;
+                ic->cached_field_index = idx;
+            }
+        }
+    }
+    return idx;
+}
 
 // ========== ENVIRONMENT FAST PATHS (environment.c) ==========
 

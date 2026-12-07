@@ -41,28 +41,29 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return val_null();
                 }
 
-                // METHOD DISPATCH INLINE CACHE:
-                // Cache the receiver type to skip the if-chain on subsequent calls
-                MethodIC *mic = &expr->as.call.ic;
+                // METHOD DISPATCH INLINE CACHE (single-threaded only; shared AST):
+                if (!__atomic_load_n(&g_interp_has_spawned, __ATOMIC_ACQUIRE)) {
+                    MethodIC *mic = &expr->as.call.ic;
 
-                // Fast path: if monomorphic, check cached type first
-                if (mic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                    mic->cached_receiver_type == (int)method_self.type) {
-                    // Cache hit - type matches, continue to type-specific handler below
-                    // The switch below will handle it efficiently
-                } else if (mic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                    // Update cache: first time or different type
-                    if (mic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                        mic->cached_receiver_type = (int)method_self.type;
-                        mic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                        mic->miss_count = 0;
-                    } else if (mic->cached_receiver_type != (int)method_self.type) {
-                        // Different type - this call site is polymorphic
-                        mic->miss_count++;
-                        if (mic->miss_count >= HML_IC_MAX_MISSES) {
-                            mic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                        } else {
+                    // Fast path: if monomorphic, check cached type first
+                    if (mic->ic_state == HML_IC_STATE_MONOMORPHIC &&
+                        mic->cached_receiver_type == (int)method_self.type) {
+                        // Cache hit - type matches, continue to type-specific handler below
+                        // The switch below will handle it efficiently
+                    } else if (mic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
+                        // Update cache: first time or different type
+                        if (mic->ic_state == HML_IC_STATE_UNINITIALIZED) {
                             mic->cached_receiver_type = (int)method_self.type;
+                            mic->ic_state = HML_IC_STATE_MONOMORPHIC;
+                            mic->miss_count = 0;
+                        } else if (mic->cached_receiver_type != (int)method_self.type) {
+                            // Different type - this call site is polymorphic
+                            mic->miss_count++;
+                            if (mic->miss_count >= HML_IC_MAX_MISSES) {
+                                mic->ic_state = HML_IC_STATE_MEGAMORPHIC;
+                            } else {
+                                mic->cached_receiver_type = (int)method_self.type;
+                            }
                         }
                     }
                 }
@@ -584,44 +585,7 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         // Check if object has a user-defined function with this name
                         Object *obj = method_self.as.as_object;
                         int has_user_method = 0;
-                        int method_idx = -1;
-
-                        // INLINE CACHE FAST PATH for method lookup
-                        if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                            ic->cached_object == (void*)obj &&
-                            ic->cached_field_index >= 0) {
-                            if (object_validate_ic(obj, ic->cached_field_index, method)) {
-                                method_idx = ic->cached_field_index;
-                            } else {
-                                ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                                ic->cached_object = NULL;
-                                ic->cached_field_index = -1;
-                            }
-                        }
-
-                        // CACHE MISS: Do full lookup
-                        if (method_idx < 0) {
-                            if (ic->cached_hash == 0) {
-                                ic->cached_hash = hash_string(method);
-                            }
-                            method_idx = object_lookup_field_with_hash(obj, method, ic->cached_hash);
-                            if (method_idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                                if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                                    ic->cached_object = (void*)obj;
-                                    ic->cached_field_index = method_idx;
-                                    ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                                    ic->miss_count = 0;
-                                } else if (ic->cached_object != (void*)obj) {
-                                    ic->miss_count++;
-                                    if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                        ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                                    } else {
-                                        ic->cached_object = (void*)obj;
-                                        ic->cached_field_index = method_idx;
-                                    }
-                                }
-                            }
-                        }
+                        int method_idx = object_lookup_field_ic(obj, method, ic);
 
                         if (method_idx >= 0 && obj->fields[method_idx].value.type == VAL_FUNCTION) {
                             has_user_method = 1;
@@ -663,44 +627,7 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 const char *method_name = expr->as.call.func->as.get_property.property;
                 Object *obj = method_self.as.as_object;
                 PropertyIC *ic = &expr->as.call.func->as.get_property.ic;
-                int method_idx = -1;
-
-                // INLINE CACHE FAST PATH for method lookup
-                if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                    ic->cached_object == (void*)obj &&
-                    ic->cached_field_index >= 0) {
-                    if (object_validate_ic(obj, ic->cached_field_index, method_name)) {
-                        method_idx = ic->cached_field_index;
-                    } else {
-                        ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                        ic->cached_object = NULL;
-                        ic->cached_field_index = -1;
-                    }
-                }
-
-                // CACHE MISS: Do full lookup
-                if (method_idx < 0) {
-                    if (ic->cached_hash == 0) {
-                        ic->cached_hash = hash_string(method_name);
-                    }
-                    method_idx = object_lookup_field_with_hash(obj, method_name, ic->cached_hash);
-                    if (method_idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                        if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                            ic->cached_object = (void*)obj;
-                            ic->cached_field_index = method_idx;
-                            ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                            ic->miss_count = 0;
-                        } else if (ic->cached_object != (void*)obj) {
-                            ic->miss_count++;
-                            if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                            } else {
-                                ic->cached_object = (void*)obj;
-                                ic->cached_field_index = method_idx;
-                            }
-                        }
-                    }
-                }
+                int method_idx = object_lookup_field_ic(obj, method_name, ic);
 
                 if (method_idx >= 0) {
                     func = obj->fields[method_idx].value;

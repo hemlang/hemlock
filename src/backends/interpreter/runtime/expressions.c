@@ -877,16 +877,25 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             fn->param_is_ref = expr->as.function.param_is_ref;
             fn->param_is_const = expr->as.function.param_is_const;
 
-            // Lazily compute and cache param hashes on the AST node.
+            // Lazily compute and cache param hashes on the AST node (thread-safe CAS).
             // First closure from this AST node pays the cost; subsequent ones reuse.
             if (expr->as.function.num_params > 0) {
-                if (!expr->as.function.param_hashes) {
-                    expr->as.function.param_hashes = hml_xmalloc(sizeof(uint32_t) * expr->as.function.num_params);
+                uint32_t *hashes = __atomic_load_n(&expr->as.function.param_hashes, __ATOMIC_ACQUIRE);
+                if (!hashes) {
+                    uint32_t *new_hashes = hml_xmalloc(sizeof(uint32_t) * expr->as.function.num_params);
                     for (int i = 0; i < expr->as.function.num_params; i++) {
-                        expr->as.function.param_hashes[i] = hash_string(expr->as.function.param_names[i]);
+                        new_hashes[i] = hash_string(expr->as.function.param_names[i]);
+                    }
+                    uint32_t *expected = NULL;
+                    if (__atomic_compare_exchange_n(&expr->as.function.param_hashes, &expected, new_hashes,
+                                                    0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+                        hashes = new_hashes;
+                    } else {
+                        free(new_hashes);
+                        hashes = expected;
                     }
                 }
-                fn->param_hashes = expr->as.function.param_hashes;
+                fn->param_hashes = hashes;
             } else {
                 fn->param_hashes = NULL;
             }
@@ -1245,45 +1254,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return val_null();
                 }
                 Object *obj = object.as.as_object;
-                PropertyIC *ic = &operand->as.get_property.ic;
-                int idx = -1;
-
-                // INLINE CACHE FAST PATH
-                if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                    ic->cached_object == (void*)obj &&
-                    ic->cached_field_index >= 0) {
-                    if (object_validate_ic(obj, ic->cached_field_index, property)) {
-                        idx = ic->cached_field_index;
-                    } else {
-                        ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                        ic->cached_object = NULL;
-                        ic->cached_field_index = -1;
-                    }
-                }
-
-                // CACHE MISS: Do full lookup
-                if (idx < 0) {
-                    if (ic->cached_hash == 0) {
-                        ic->cached_hash = hash_string(property);
-                    }
-                    idx = object_lookup_field_with_hash(obj, property, ic->cached_hash);
-                    if (idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                        if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                            ic->cached_object = (void*)obj;
-                            ic->cached_field_index = idx;
-                            ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                            ic->miss_count = 0;
-                        } else if (ic->cached_object != (void*)obj) {
-                            ic->miss_count++;
-                            if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                            } else {
-                                ic->cached_object = (void*)obj;
-                                ic->cached_field_index = idx;
-                            }
-                        }
-                    }
-                }
+                int idx = object_lookup_field_ic(obj, property, &operand->as.get_property.ic);
 
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
@@ -1345,45 +1316,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return val_null();
                 }
                 Object *obj = object.as.as_object;
-                PropertyIC *ic = &operand->as.get_property.ic;
-                int idx = -1;
-
-                // INLINE CACHE FAST PATH
-                if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                    ic->cached_object == (void*)obj &&
-                    ic->cached_field_index >= 0) {
-                    if (object_validate_ic(obj, ic->cached_field_index, property)) {
-                        idx = ic->cached_field_index;
-                    } else {
-                        ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                        ic->cached_object = NULL;
-                        ic->cached_field_index = -1;
-                    }
-                }
-
-                // CACHE MISS: Do full lookup
-                if (idx < 0) {
-                    if (ic->cached_hash == 0) {
-                        ic->cached_hash = hash_string(property);
-                    }
-                    idx = object_lookup_field_with_hash(obj, property, ic->cached_hash);
-                    if (idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                        if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                            ic->cached_object = (void*)obj;
-                            ic->cached_field_index = idx;
-                            ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                            ic->miss_count = 0;
-                        } else if (ic->cached_object != (void*)obj) {
-                            ic->miss_count++;
-                            if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                            } else {
-                                ic->cached_object = (void*)obj;
-                                ic->cached_field_index = idx;
-                            }
-                        }
-                    }
-                }
+                int idx = object_lookup_field_ic(obj, property, &operand->as.get_property.ic);
 
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
@@ -1446,45 +1379,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return val_null();
                 }
                 Object *obj = object.as.as_object;
-                PropertyIC *ic = &operand->as.get_property.ic;
-                int idx = -1;
-
-                // INLINE CACHE FAST PATH
-                if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                    ic->cached_object == (void*)obj &&
-                    ic->cached_field_index >= 0) {
-                    if (object_validate_ic(obj, ic->cached_field_index, property)) {
-                        idx = ic->cached_field_index;
-                    } else {
-                        ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                        ic->cached_object = NULL;
-                        ic->cached_field_index = -1;
-                    }
-                }
-
-                // CACHE MISS: Do full lookup
-                if (idx < 0) {
-                    if (ic->cached_hash == 0) {
-                        ic->cached_hash = hash_string(property);
-                    }
-                    idx = object_lookup_field_with_hash(obj, property, ic->cached_hash);
-                    if (idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                        if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                            ic->cached_object = (void*)obj;
-                            ic->cached_field_index = idx;
-                            ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                            ic->miss_count = 0;
-                        } else if (ic->cached_object != (void*)obj) {
-                            ic->miss_count++;
-                            if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                            } else {
-                                ic->cached_object = (void*)obj;
-                                ic->cached_field_index = idx;
-                            }
-                        }
-                    }
-                }
+                int idx = object_lookup_field_ic(obj, property, &operand->as.get_property.ic);
 
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
@@ -1548,45 +1443,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     return val_null();
                 }
                 Object *obj = object.as.as_object;
-                PropertyIC *ic = &operand->as.get_property.ic;
-                int idx = -1;
-
-                // INLINE CACHE FAST PATH
-                if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                    ic->cached_object == (void*)obj &&
-                    ic->cached_field_index >= 0) {
-                    if (object_validate_ic(obj, ic->cached_field_index, property)) {
-                        idx = ic->cached_field_index;
-                    } else {
-                        ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                        ic->cached_object = NULL;
-                        ic->cached_field_index = -1;
-                    }
-                }
-
-                // CACHE MISS: Do full lookup
-                if (idx < 0) {
-                    if (ic->cached_hash == 0) {
-                        ic->cached_hash = hash_string(property);
-                    }
-                    idx = object_lookup_field_with_hash(obj, property, ic->cached_hash);
-                    if (idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                        if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                            ic->cached_object = (void*)obj;
-                            ic->cached_field_index = idx;
-                            ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                            ic->miss_count = 0;
-                        } else if (ic->cached_object != (void*)obj) {
-                            ic->miss_count++;
-                            if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                            } else {
-                                ic->cached_object = (void*)obj;
-                                ic->cached_field_index = idx;
-                            }
-                        }
-                    }
-                }
+                int idx = object_lookup_field_ic(obj, property, &operand->as.get_property.ic);
 
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
@@ -1771,48 +1628,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 } else if (object_val.type == VAL_OBJECT) {
                     // Use inline cache for O(1) property access (same as EXPR_GET_PROPERTY)
                     Object *obj = object_val.as.as_object;
-                    PropertyIC *ic = &expr->as.optional_chain.ic;
-                    int idx = -1;
-
-                    // INLINE CACHE FAST PATH
-                    if (ic->ic_state == HML_IC_STATE_MONOMORPHIC &&
-                        ic->cached_object == (void*)obj &&
-                        ic->cached_field_index >= 0) {
-                        if (object_validate_ic(obj, ic->cached_field_index, property)) {
-                            idx = ic->cached_field_index;  // Cache hit!
-                        } else {
-                            // Cache is stale, invalidate
-                            ic->ic_state = HML_IC_STATE_UNINITIALIZED;
-                            ic->cached_object = NULL;
-                            ic->cached_field_index = -1;
-                        }
-                    }
-
-                    // CACHE MISS: Do full lookup with hash table
-                    if (idx < 0) {
-                        if (ic->cached_hash == 0) {
-                            ic->cached_hash = hash_string(property);
-                        }
-                        idx = object_lookup_field_with_hash(obj, property, ic->cached_hash);
-
-                        // Update inline cache if not megamorphic
-                        if (idx >= 0 && ic->ic_state != HML_IC_STATE_MEGAMORPHIC) {
-                            if (ic->ic_state == HML_IC_STATE_UNINITIALIZED) {
-                                ic->cached_object = (void*)obj;
-                                ic->cached_field_index = idx;
-                                ic->ic_state = HML_IC_STATE_MONOMORPHIC;
-                                ic->miss_count = 0;
-                            } else if (ic->cached_object != (void*)obj) {
-                                ic->miss_count++;
-                                if (ic->miss_count >= HML_IC_MAX_MISSES) {
-                                    ic->ic_state = HML_IC_STATE_MEGAMORPHIC;
-                                } else {
-                                    ic->cached_object = (void*)obj;
-                                    ic->cached_field_index = idx;
-                                }
-                            }
-                        }
-                    }
+                    int idx = object_lookup_field_ic(obj, property, &expr->as.optional_chain.ic);
 
                     if (idx >= 0) {
                         result = obj->fields[idx].value;
