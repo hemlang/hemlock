@@ -70,7 +70,6 @@ async fn drain(ws, id, count) {
 }
 
 let server = WebSocketServer("127.0.0.1", PORT);
-defer server.close();
 let url = "ws://127.0.0.1:" + PORT;
 
 // Test 1: clients that connect at the same moment are all accepted
@@ -193,11 +192,41 @@ try {
     tests_failed = tests_failed + 1;
 }
 
+// Test 4: empty frame and final message before peer disconnect
+print("Test 4: empty frame and final message on peer disconnect");
+try {
+    assert(conns.length > 0 && clients.length > 0, "needs a connection from test 1");
+    clients[0].send_text("");
+    let empty_msg = conns[0].recv(2000);
+    assert(empty_msg != null && empty_msg.type == "text" && empty_msg.data == "",
+           "empty text frame did not arrive");
+
+    clients[0].send_text("last-words");
+    clients[0].close();
+    sleep(0.15);
+    let last_msg = conns[0].recv(2000);
+    assert(last_msg != null && last_msg.type == "text" && last_msg.data == "last-words",
+           "final message before peer disconnect was lost");
+    print("✓ Empty frame and final message before disconnect delivered");
+    tests_passed = tests_passed + 1;
+} catch (e) {
+    print("✗ Test 4 failed: " + e);
+    tests_failed = tests_failed + 1;
+}
+
 let c = 0;
 while (c < clients.length) {
     clients[c].close();
     c = c + 1;
 }
+c = 0;
+while (c < conns.length) {
+    if (conns[c] != null) {
+        conns[c].close();
+    }
+    c = c + 1;
+}
+server.close();
 
 print("");
 print("========================================");

@@ -33,20 +33,23 @@ typedef struct ws_connection {
     struct lws *wsi;
     ws_message_t *msg_queue_head;   /* received, waiting for recv() */
     ws_message_t *msg_queue_tail;
+    size_t recv_bytes;
     ws_message_t *send_head;        /* sent, waiting for the service thread */
     ws_message_t *send_tail;
+    size_t send_bytes;
     unsigned char *rx_buf;          /* service thread only: a message still arriving */
     size_t rx_len;
+    size_t rx_cap;
     int rx_binary;
-    volatile int closed;
-    volatile int failed;
-    volatile int established;
+    _Atomic int closed;
+    _Atomic int failed;
+    _Atomic int established;
     pthread_t service_thread;
-    volatile int shutdown;
+    _Atomic int shutdown;
     int has_own_thread;
     int owns_memory;
-    volatile int close_requested; /* server side: close() called, lws not told yet */
-    int close_timer_set;          /* service thread only: the flush-then-close deadline is armed */
+    _Atomic int close_requested; /* server side: close() called, lws not told yet */
+    int close_timer_set;         /* service thread only: the flush-then-close deadline is armed */
     /* Server side only. The struct is shared by the lws session (service
      * thread) and the Hemlock handle accept() returns; each holds one
      * reference and the last one to let go frees it, so a handle that
@@ -76,6 +79,7 @@ static void ws_send_clear(ws_connection_t *conn) {
     pthread_mutex_lock(&ws_queue_mutex);
     ws_message_t *msg = conn->send_head;
     conn->send_head = conn->send_tail = NULL;
+    conn->send_bytes = 0;
     pthread_mutex_unlock(&ws_queue_mutex);
     ws_free_messages(msg);
 }
@@ -89,15 +93,18 @@ static int ws_send_empty(ws_connection_t *conn) {
 
 // Any thread: queue a message and wake the service thread to write it.
 static int ws_enqueue(ws_connection_t *conn, const void *data, size_t len, int binary) {
+    if (!conn || len > HML_WS_MAX_MESSAGE - (sizeof(ws_message_t) + LWS_PRE + 1)) return -1;
     ws_message_t *msg = calloc(1, sizeof(*msg));
     if (!msg) return -1;
     msg->data = malloc(LWS_PRE + len + 1);
     if (!msg->data) { free(msg); return -1; }
-    memcpy(msg->data + LWS_PRE, data, len);
+    if (len > 0) memcpy(msg->data + LWS_PRE, data, len);
     msg->len = len;
     msg->is_binary = binary;
+    size_t msg_bytes = len + sizeof(*msg) + LWS_PRE + 1;
     pthread_mutex_lock(&ws_queue_mutex);
-    if (conn->closed || conn->close_requested) {
+    if (conn->closed || conn->close_requested ||
+        conn->send_bytes > HML_WS_MAX_MESSAGE - msg_bytes) {
         pthread_mutex_unlock(&ws_queue_mutex);
         free(msg->data); free(msg);
         return -1;
@@ -105,7 +112,8 @@ static int ws_enqueue(ws_connection_t *conn, const void *data, size_t len, int b
     if (conn->send_tail) conn->send_tail->next = msg;
     else conn->send_head = msg;
     conn->send_tail = msg;
-    lws_cancel_service(conn->context);
+    conn->send_bytes += msg_bytes;
+    if (conn->context) lws_cancel_service(conn->context);
     pthread_mutex_unlock(&ws_queue_mutex);
     return 0;
 }
@@ -118,6 +126,7 @@ static int ws_flush_one(ws_connection_t *conn, struct lws *wsi) {
     if (msg) {
         conn->send_head = msg->next;
         if (!conn->send_head) conn->send_tail = NULL;
+        conn->send_bytes -= msg->len + sizeof(*msg) + LWS_PRE + 1;
     }
     int more = conn->send_head != NULL;
     pthread_mutex_unlock(&ws_queue_mutex);
@@ -136,29 +145,70 @@ static int ws_flush_one(ws_connection_t *conn, struct lws *wsi) {
 // no bigger than the rx buffer; join them, and queue the message for recv()
 // once its last piece is in. -1 means drop the connection.
 static int ws_receive(ws_connection_t *conn, struct lws *wsi, const void *in, size_t len) {
-    if (!conn->rx_buf) conn->rx_binary = lws_frame_is_binary(wsi);
-    if (len > HML_WS_MAX_MESSAGE - conn->rx_len) return -1;
-    unsigned char *grown = realloc(conn->rx_buf, conn->rx_len + len + 1);
-    if (!grown) return -1;
-    conn->rx_buf = grown;
-    memcpy(conn->rx_buf + conn->rx_len, in, len);
-    conn->rx_len += len;
-    if (!lws_is_final_fragment(wsi) || lws_remaining_packet_payload(wsi) > 0) return 0;
+    const size_t max_payload = HML_WS_MAX_MESSAGE - sizeof(ws_message_t) - 1;
+    unsigned char *payload = NULL;
+    size_t payload_len = 0;
+    int is_binary = 0;
+
+    if (!conn->rx_buf && lws_is_final_fragment(wsi) && lws_remaining_packet_payload(wsi) == 0) {
+        if (len > max_payload) return -1;
+        payload = malloc(len + 1);
+        if (!payload) return -1;
+        if (len > 0) memcpy(payload, in, len);
+        payload[len] = '\0';
+        payload_len = len;
+        is_binary = lws_frame_is_binary(wsi);
+    } else {
+        if (!conn->rx_buf) conn->rx_binary = lws_frame_is_binary(wsi);
+        if (len > max_payload - conn->rx_len) return -1;
+        size_t needed = conn->rx_len + len + 1;
+        if (needed > conn->rx_cap) {
+            size_t new_cap = conn->rx_cap ? conn->rx_cap : 8192;
+            while (new_cap < needed && new_cap < max_payload + 1) {
+                new_cap = new_cap > (max_payload + 1) / 2
+                              ? (max_payload + 1)
+                              : new_cap * 2;
+            }
+            if (new_cap < needed) new_cap = needed;
+            unsigned char *grown = realloc(conn->rx_buf, new_cap);
+            if (!grown) return -1;
+            conn->rx_buf = grown;
+            conn->rx_cap = new_cap;
+        }
+        if (len > 0) memcpy(conn->rx_buf + conn->rx_len, in, len);
+        conn->rx_len += len;
+        if (!lws_is_final_fragment(wsi) || lws_remaining_packet_payload(wsi) > 0) return 0;
+
+        payload = conn->rx_buf;
+        payload[conn->rx_len] = '\0';
+        payload_len = conn->rx_len;
+        is_binary = conn->rx_binary;
+        conn->rx_buf = NULL;
+        conn->rx_len = 0;
+        conn->rx_cap = 0;
+    }
 
     ws_message_t *msg = malloc(sizeof(ws_message_t));
-    if (!msg) return -1;
-    msg->data = conn->rx_buf;
-    msg->data[conn->rx_len] = '\0';
-    msg->len = conn->rx_len;
-    msg->is_binary = conn->rx_binary;
+    if (!msg) {
+        free(payload);
+        return -1;
+    }
+    msg->data = payload;
+    msg->len = payload_len;
+    msg->is_binary = is_binary;
     msg->next = NULL;
-    conn->rx_buf = NULL;
-    conn->rx_len = 0;
 
+    size_t msg_bytes = msg->len + sizeof(*msg) + 1;
     pthread_mutex_lock(&ws_queue_mutex);
+    if (conn->closed || conn->recv_bytes > HML_WS_MAX_MESSAGE - msg_bytes) {
+        pthread_mutex_unlock(&ws_queue_mutex);
+        free(msg->data); free(msg);
+        return -1;
+    }
     if (conn->msg_queue_tail) conn->msg_queue_tail->next = msg;
     else conn->msg_queue_head = msg;
     conn->msg_queue_tail = msg;
+    conn->recv_bytes += msg_bytes;
     pthread_mutex_unlock(&ws_queue_mutex);
     return 0;
 }
@@ -177,9 +227,9 @@ typedef struct ws_server {
     ws_connection_t *pending_tail;
     int pending_count;
     int port;
-    int closed;
+    _Atomic int closed;
     pthread_t service_thread;
-    volatile int shutdown;
+    _Atomic int shutdown;
     pthread_mutex_t pending_mutex;
 } ws_server_t;
 
@@ -247,11 +297,11 @@ static void ws_connection_close(ws_connection_t *conn) {
         pthread_mutex_lock(&ws_queue_mutex);
         int live = conn->wsi && !conn->closed;
         if (live) conn->close_requested = 1;
+        conn->closed = 1;
         pthread_mutex_unlock(&ws_queue_mutex);
         if (live && conn->context) {
             lws_cancel_service(conn->context);
         }
-        conn->closed = 1;
         ws_server_conn_unref(conn);
         return;
     }
@@ -283,11 +333,14 @@ static void ws_connection_close(ws_connection_t *conn) {
     ws_message_t *received = conn->msg_queue_head;
     conn->msg_queue_head = NULL; /* recv may still look at the queue */
     conn->msg_queue_tail = NULL;
+    conn->recv_bytes = 0;
     pthread_mutex_unlock(&ws_queue_mutex);
     ws_free_messages(received);
     ws_send_clear(conn);
     free(conn->rx_buf);
     conn->rx_buf = NULL;
+    conn->rx_len = 0;
+    conn->rx_cap = 0;
 
     if (conn->context) {
         lws_context_destroy(conn->context);
@@ -467,6 +520,7 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
                 lws_close_reason(wsi, LWS_CLOSE_STATUS_NORMAL, NULL, 0);
                 return -1; /* lws sends the close frame and drops the connection */
             }
+            if (conn->close_requested) lws_callback_on_writable(wsi);
             break;
 
         case LWS_CALLBACK_CLOSED:
@@ -482,6 +536,8 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
                 ws_send_clear(conn);
                 free(conn->rx_buf);
                 conn->rx_buf = NULL;
+                conn->rx_len = 0;
+                conn->rx_cap = 0;
                 *(ws_connection_t **)user = NULL;
                 int was_pending = 0;
                 if (server) {
@@ -845,6 +901,7 @@ Value builtin_lws_ws_recv(Value *args, int num_args, ExecutionContext *ctx) {
             if (!conn->msg_queue_head) {
                 conn->msg_queue_tail = NULL;
             }
+            conn->recv_bytes -= msg->len + sizeof(*msg) + 1;
             msg->next = NULL;
         }
         /* a closed connection still delivers what it received first */
