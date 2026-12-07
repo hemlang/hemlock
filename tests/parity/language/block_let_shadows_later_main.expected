@@ -1,0 +1,5 @@
+if block: 3
+try block: -2
+bare block: 3 tasks, k = 3
+ops: 14 xy
+top level: 103 200 300 400 top

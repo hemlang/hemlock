@@ -320,7 +320,8 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                             snprintf(prefixed_var, sizeof(prefixed_var), "%s%s",
                                     ctx->current_module->module_prefix, var_name);
                             var_name = prefixed_var;
-                        } else if (codegen_is_local(ctx, var_name) && (ctx->current_module || ctx->in_function)) {
+                        } else if (codegen_is_block_local(ctx, var_name) ||
+                                   (codegen_is_local(ctx, var_name) && (ctx->current_module || ctx->in_function))) {
                             // Local variable in module or function shadows main var - use sanitized bare name
                             safe_var_name = codegen_sanitize_ident(var_name);
                             var_name = safe_var_name;
@@ -366,8 +367,10 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 snprintf(prefixed_name, sizeof(prefixed_name), "%s%s",
                         ctx->current_module->module_prefix, var_name);
                 var_name = prefixed_name;
-            } else if (codegen_is_shadow(ctx, var_name)) {
-                // Shadow variable (like catch param) - use sanitized bare name
+            } else if (codegen_is_shadow(ctx, var_name) || codegen_is_block_local(ctx, var_name)) {
+                // Shadow variable (like catch param) or a block's own `let`,
+                // which hides a top-level variable of the same name - use
+                // sanitized bare name, as reads do
                 safe_var_name = codegen_sanitize_ident(var_name);
                 var_name = safe_var_name;
             } else if (codegen_is_local(ctx, var_name) && (ctx->current_module || ctx->in_function || !codegen_is_main_var(ctx, var_name))) {
@@ -1115,7 +1118,8 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "%s%s",
                             ctx->current_module->module_prefix, raw_var);
                     var = prefixed_name;
-                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var)) {
+                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var) &&
+                           !codegen_is_block_local(ctx, raw_var)) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "_main_%s", raw_var);
                     var = prefixed_name;
                 } else {
@@ -1217,7 +1221,8 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "%s%s",
                             ctx->current_module->module_prefix, raw_var);
                     var = prefixed_name;
-                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var)) {
+                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var) &&
+                           !codegen_is_block_local(ctx, raw_var)) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "_main_%s", raw_var);
                     var = prefixed_name;
                 } else {
@@ -1320,7 +1325,8 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "%s%s",
                             ctx->current_module->module_prefix, raw_var);
                     var = prefixed_name;
-                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var)) {
+                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var) &&
+                           !codegen_is_block_local(ctx, raw_var)) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "_main_%s", raw_var);
                     var = prefixed_name;
                 } else {
@@ -1422,7 +1428,8 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "%s%s",
                             ctx->current_module->module_prefix, raw_var);
                     var = prefixed_name;
-                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var)) {
+                } else if (codegen_is_main_var(ctx, raw_var) && !codegen_is_local(ctx, raw_var) &&
+                           !codegen_is_block_local(ctx, raw_var)) {
                     snprintf(prefixed_name, sizeof(prefixed_name), "_main_%s", raw_var);
                     var = prefixed_name;
                 } else {

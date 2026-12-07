@@ -414,6 +414,9 @@ int scope_has_var(Scope *scope, const char *name);
 
 // Check if a variable is defined in scope or any parent
 int scope_is_defined(Scope *scope, const char *name);
+// A `let` in an enclosing block (if/try/while/bare block) defines this name,
+// hiding any top-level variable of the same name.
+int codegen_is_block_local(CodegenContext *ctx, const char *name);
 
 // Push a new scope onto the stack
 void codegen_push_scope(CodegenContext *ctx);

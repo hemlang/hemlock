@@ -1824,6 +1824,10 @@ int scope_is_defined(Scope *scope, const char *name) {
     return 0;
 }
 
+int codegen_is_block_local(CodegenContext *ctx, const char *name) {
+    return ctx->current_scope && scope_is_defined(ctx->current_scope, name);
+}
+
 void codegen_push_scope(CodegenContext *ctx) {
     ctx->current_scope = scope_new(ctx->current_scope);
 }
