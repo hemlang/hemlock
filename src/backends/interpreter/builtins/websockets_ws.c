@@ -343,7 +343,7 @@ static void ws_connection_close(ws_connection_t *conn) {
     conn->rx_cap = 0;
 
     if (conn->context) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
     }
 
     if (conn->owns_memory) {
@@ -379,7 +379,7 @@ static void ws_server_close_internal(ws_server_t *server) {
     // Destroying the context closes every live session, and those close
     // callbacks take pending_mutex, so the mutex outlives the context.
     if (server->context) {
-        lws_context_destroy(server->context);
+        lws_context_destroy_locked(server->context);
     }
     pthread_mutex_destroy(&server->pending_mutex);
     free(server);
@@ -694,7 +694,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     };
     info.protocols = ws_protocols;
 
-    conn->context = (lws_configure_macos_ca_file(), lws_create_context(&info));
+    conn->context = lws_create_context_locked(&info);
     if (!conn->context) {
         free(conn);
         ctx->exception_state.is_throwing = 1;
@@ -722,7 +722,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
         free(conn);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("Failed to connect");
@@ -746,7 +746,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     if (conn->failed || conn->closed || !conn->established) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
         free(conn);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("WebSocket connection failed or timed out");
@@ -762,7 +762,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     int conn_rc = pthread_create(&conn->service_thread, &conn_attr, ws_service_thread, conn);
     pthread_attr_destroy(&conn_attr);
     if (conn_rc != 0) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
         free(conn);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("Failed to create service thread");
@@ -1120,7 +1120,7 @@ Value builtin_lws_ws_server_create(Value *args, int num_args, ExecutionContext *
     };
     info.protocols = server_protocols;
 
-    server->context = (lws_configure_macos_ca_file(), lws_create_context(&info));
+    server->context = lws_create_context_locked(&info);
     if (!server->context) {
         pthread_mutex_destroy(&server->pending_mutex);
         free(server);
@@ -1136,7 +1136,7 @@ Value builtin_lws_ws_server_create(Value *args, int num_args, ExecutionContext *
     int srv_rc = pthread_create(&server->service_thread, &srv_attr, ws_server_service_thread, server);
     pthread_attr_destroy(&srv_attr);
     if (srv_rc != 0) {
-        lws_context_destroy(server->context);
+        lws_context_destroy_locked(server->context);
         pthread_mutex_destroy(&server->pending_mutex);
         free(server);
         ctx->exception_state.is_throwing = 1;

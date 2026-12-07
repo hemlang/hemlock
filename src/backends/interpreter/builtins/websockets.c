@@ -43,7 +43,10 @@ void websocket_release(WebSocketHandle *ws) {
 #if HAVE_LIBWEBSOCKETS
 
 #include <libwebsockets.h>
+#include <pthread.h>
 #include <unistd.h>
+
+static pthread_mutex_t lws_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 
 #define HEMLOCK_MACOS_OPENSSL_CERT_FILE "/opt/homebrew/etc/openssl@3/cert.pem"
@@ -70,6 +73,7 @@ const char *lws_context_error_message(void) {
 // Set LWS_VERBOSE=1 environment variable to enable verbose logging
 void lws_init_logging(void) {
     static int initialized = 0;
+    pthread_mutex_lock(&lws_lifecycle_mutex);
     if (!initialized) {
         initialized = 1;
         const char *verbose = getenv("LWS_VERBOSE");
@@ -78,6 +82,22 @@ void lws_init_logging(void) {
             lws_set_log_level(LLL_ERR, NULL);
         }
     }
+    pthread_mutex_unlock(&lws_lifecycle_mutex);
+}
+
+struct lws_context *lws_create_context_locked(const struct lws_context_creation_info *info) {
+    pthread_mutex_lock(&lws_lifecycle_mutex);
+    lws_configure_macos_ca_file();
+    struct lws_context *ctx = lws_create_context(info);
+    pthread_mutex_unlock(&lws_lifecycle_mutex);
+    return ctx;
+}
+
+void lws_context_destroy_locked(struct lws_context *context) {
+    if (!context) return;
+    pthread_mutex_lock(&lws_lifecycle_mutex);
+    lws_context_destroy(context);
+    pthread_mutex_unlock(&lws_lifecycle_mutex);
 }
 
 #else  // !HAVE_LIBWEBSOCKETS

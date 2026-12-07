@@ -23,8 +23,14 @@
 #ifdef HML_HAVE_LIBWEBSOCKETS
 
 #include <libwebsockets.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
+
+// Serialize lws_create_context / lws_context_destroy across threads.
+// When libwebsockets is built with LWS_MAX_SMP == 1 (the Debian/Ubuntu default),
+// its global default log context refcount (lwsl_refcount_cx) is not thread-safe.
+static pthread_mutex_t hml_lws_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 
 #define HEMLOCK_MACOS_OPENSSL_CERT_FILE "/opt/homebrew/etc/openssl@3/cert.pem"
@@ -103,6 +109,7 @@ static const char *hml_lws_context_error_message(void) {
 // Set LWS_VERBOSE=1 to opt back in.
 static void hml_lws_init_logging(void) {
     static int initialized = 0;
+    pthread_mutex_lock(&hml_lws_lifecycle_mutex);
     if (!initialized) {
         initialized = 1;
         const char *verbose = getenv("LWS_VERBOSE");
@@ -110,6 +117,23 @@ static void hml_lws_init_logging(void) {
             lws_set_log_level(LLL_ERR, NULL);
         }
     }
+    pthread_mutex_unlock(&hml_lws_lifecycle_mutex);
+}
+
+static struct lws_context *hml_lws_create_context(const struct lws_context_creation_info *info) {
+    pthread_mutex_lock(&hml_lws_lifecycle_mutex);
+    hml_lws_configure_macos_ca_file();
+    hml_runtime_pin_stdio();
+    struct lws_context *ctx = lws_create_context(info);
+    pthread_mutex_unlock(&hml_lws_lifecycle_mutex);
+    return ctx;
+}
+
+static void hml_lws_context_destroy(struct lws_context *context) {
+    if (!context) return;
+    pthread_mutex_lock(&hml_lws_lifecycle_mutex);
+    lws_context_destroy(context);
+    pthread_mutex_unlock(&hml_lws_lifecycle_mutex);
 }
 
 // Default timeout for the non-*_timeout one-shot LWS HTTP helpers.
@@ -2276,7 +2300,7 @@ HmlValue hml_lws_ws_connect(HmlValue url_val) {
     };
     info.protocols = ws_protocols;
 
-    conn->context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    conn->context = hml_lws_create_context(&info);
     if (!conn->context) {
         free(conn);
         hml_runtime_error("%s", hml_lws_context_error_message());
@@ -2302,7 +2326,7 @@ HmlValue hml_lws_ws_connect(HmlValue url_val) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(conn->context);
+        hml_lws_context_destroy(conn->context);
         free(conn);
         hml_runtime_error("Failed to connect WebSocket");
     }
@@ -2320,7 +2344,7 @@ HmlValue hml_lws_ws_connect(HmlValue url_val) {
     }
 
     if (conn->failed || conn->closed || !conn->established) {
-        lws_context_destroy(conn->context);
+        hml_lws_context_destroy(conn->context);
         free(conn);
         hml_runtime_error("WebSocket connection failed or timed out");
     }
@@ -2329,7 +2353,7 @@ HmlValue hml_lws_ws_connect(HmlValue url_val) {
     conn->shutdown = 0;
     conn->has_own_thread = 1;
     if (pthread_create(&conn->service_thread, NULL, hml_ws_service_thread, conn) != 0) {
-        lws_context_destroy(conn->context);
+        hml_lws_context_destroy(conn->context);
         free(conn);
         hml_runtime_error("Failed to create WebSocket service thread");
     }
@@ -2535,7 +2559,7 @@ HmlValue hml_lws_ws_close(HmlValue conn_val) {
         }
 
         if (conn->has_own_thread && conn->context) {
-            lws_context_destroy(conn->context);
+            hml_lws_context_destroy(conn->context);
         }
 
         if (conn->owns_memory) {
@@ -2590,7 +2614,7 @@ HmlValue hml_lws_ws_server_create(HmlValue host_val, HmlValue port_val) {
     };
     info.protocols = server_protocols;
 
-    server->context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    server->context = hml_lws_create_context(&info);
     if (!server->context) {
         pthread_mutex_destroy(&server->pending_mutex);
         free(server);
@@ -2599,7 +2623,7 @@ HmlValue hml_lws_ws_server_create(HmlValue host_val, HmlValue port_val) {
 
     server->shutdown = 0;
     if (pthread_create(&server->service_thread, NULL, hml_ws_server_service_thread, server) != 0) {
-        lws_context_destroy(server->context);
+        hml_lws_context_destroy(server->context);
         pthread_mutex_destroy(&server->pending_mutex);
         free(server);
         hml_runtime_error("Failed to create WebSocket server thread");
@@ -2676,7 +2700,7 @@ HmlValue hml_lws_ws_server_close(HmlValue server_val) {
         // Destroying the context closes every live session, and those close
         // callbacks take pending_mutex, so the mutex outlives the context.
         if (server->context) {
-            lws_context_destroy(server->context);
+            hml_lws_context_destroy(server->context);
         }
         pthread_mutex_destroy(&server->pending_mutex);
         hml_ws_connection_t *conn = server->connections;
