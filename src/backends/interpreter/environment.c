@@ -656,10 +656,13 @@ void env_define_borrowed(Environment *env, const char *name, Value value, int is
     }
 
     int index = env->count;
-    memcpy(&env->names[index], &name, sizeof(char *));  // Borrow without strdup
-    // Mark as borrowed if index < 32
     if (index < 32) {
+        memcpy(&env->names[index], &name, sizeof(char *));  // Borrow without strdup
         env->borrowed_flags |= (1U << index);
+    } else {
+        // borrowed_flags only tracks indices 0..31; env_clear/env_free unconditionally
+        // free names[i] for i >= 32, so duplicate to avoid freeing AST memory.
+        env->names[index] = hml_xstrdup(name);
     }
     VALUE_RETAIN(value);  // Retain the value
     env->values[index] = value;
@@ -687,9 +690,11 @@ void env_define_param(Environment *env, const char *name, uint32_t hash, Value v
     }
 
     int index = env->count;
-    memcpy(&env->names[index], &name, sizeof(char *));  // Borrow without strdup
     if (index < 32) {
+        memcpy(&env->names[index], &name, sizeof(char *));  // Borrow without strdup
         env->borrowed_flags |= (1U << index);
+    } else {
+        env->names[index] = hml_xstrdup(name);
     }
     VALUE_RETAIN(value);
     env->values[index] = value;
@@ -1360,10 +1365,12 @@ void env_bind_self(Environment *env, Value value) {
         env_grow(env);
     }
     int index = env->count;
-    const char *borrowed = self_name;
-    memcpy(&env->names[index], &borrowed, sizeof(char *));  // static storage, never freed
     if (index < 32) {
+        const char *borrowed = self_name;
+        memcpy(&env->names[index], &borrowed, sizeof(char *));  // static storage, never freed
         env->borrowed_flags |= (1U << index);
+    } else {
+        env->names[index] = hml_xstrdup(self_name);
     }
     VALUE_RETAIN(value);
     env->values[index] = value;

@@ -1596,6 +1596,12 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
         }
     }
 
+    // Execute top-level defers BEFORE releasing top-level static variables,
+    // so deferred calls can still reference top-level bindings and imports.
+    codegen_blank_line(ctx);
+    codegen_writeln(ctx, "// Execute top-level defers before releasing statics");
+    codegen_writeln(ctx, "hml_defer_execute_all();");
+
     // Clean up static global variables before runtime cleanup.
     // Build an array of pointers to all statics, then break circular
     // references (self-referential closures) before releasing them.
