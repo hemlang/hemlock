@@ -13,59 +13,223 @@
 #include <pthread.h>
 
 // ========== WEBSOCKET SUPPORT ==========
+//
+// Threads. Every connection (and every server) has an lws service thread, and
+// lws allows exactly one thing from any other thread: lws_cancel_service().
+// So the script thread never writes to a socket. send() copies the message
+// into the connection's send queue and wakes the service thread, which writes
+// it from the WRITEABLE callback; the service thread fills the receive queue
+// and recv() takes from it. Both queues are guarded by ws_queue_mutex.
 
 typedef struct ws_message {
-    unsigned char *data;
+    unsigned char *data;   /* send queue: LWS_PRE bytes of headroom, then the payload */
     size_t len;
     int is_binary;
     struct ws_message *next;
 } ws_message_t;
 
-typedef struct {
+typedef struct ws_connection {
     struct lws_context *context;
     struct lws *wsi;
-    ws_message_t *msg_queue_head;
+    ws_message_t *msg_queue_head;   /* received, waiting for recv() */
     ws_message_t *msg_queue_tail;
-    int closed;
-    int failed;
-    int established;
-    char *send_buffer;
-    size_t send_len;
-    int send_pending;
+    size_t recv_bytes;
+    ws_message_t *send_head;        /* sent, waiting for the service thread */
+    ws_message_t *send_tail;
+    size_t send_bytes;
+    unsigned char *rx_buf;          /* service thread only: a message still arriving */
+    size_t rx_len;
+    size_t rx_cap;
+    int rx_binary;
+    _Atomic int closed;
+    _Atomic int failed;
+    _Atomic int established;
     pthread_t service_thread;
-    volatile int shutdown;
+    _Atomic int shutdown;
     int has_own_thread;
     int owns_memory;
-    volatile int close_requested; /* server side: close() called, lws not told yet */
+    _Atomic int close_requested; /* server side: close() called, lws not told yet */
+    int close_timer_set;         /* service thread only: the flush-then-close deadline is armed */
     /* Server side only. The struct is shared by the lws session (service
      * thread) and the Hemlock handle accept() returns; each holds one
      * reference and the last one to let go frees it, so a handle that
      * outlives the session never touches memory lws has released. */
     _Atomic int refs;
     int session_gone;             /* lws has destroyed the wsi */
+    int pending;                  /* in the server's accept queue */
+    struct ws_connection *pending_next;
 } ws_connection_t;
 
-static void ws_server_conn_unref(ws_connection_t *conn) {
-    if (atomic_fetch_sub(&conn->refs, 1) != 1) return;
-    ws_message_t *msg = conn->msg_queue_head;
+static pthread_mutex_t ws_queue_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// How long close() lets queued sends go out first
+#define WS_CLOSE_FLUSH_S 5      /* server side, seconds */
+#define WS_CLIENT_DRAIN_MS 1000 /* client side, milliseconds */
+
+static void ws_free_messages(ws_message_t *msg) {
     while (msg) {
         ws_message_t *next = msg->next;
         if (msg->data) free(msg->data);
         free(msg);
         msg = next;
     }
-    if (conn->send_buffer) free(conn->send_buffer);
+}
+
+static void ws_send_clear(ws_connection_t *conn) {
+    pthread_mutex_lock(&ws_queue_mutex);
+    ws_message_t *msg = conn->send_head;
+    conn->send_head = conn->send_tail = NULL;
+    conn->send_bytes = 0;
+    pthread_mutex_unlock(&ws_queue_mutex);
+    ws_free_messages(msg);
+}
+
+static int ws_send_empty(ws_connection_t *conn) {
+    pthread_mutex_lock(&ws_queue_mutex);
+    int empty = conn->send_head == NULL;
+    pthread_mutex_unlock(&ws_queue_mutex);
+    return empty;
+}
+
+// Any thread: queue a message and wake the service thread to write it.
+static int ws_enqueue(ws_connection_t *conn, const void *data, size_t len, int binary) {
+    if (!conn || len > HML_WS_MAX_MESSAGE - (sizeof(ws_message_t) + LWS_PRE + 1)) return -1;
+    ws_message_t *msg = calloc(1, sizeof(*msg));
+    if (!msg) return -1;
+    msg->data = malloc(LWS_PRE + len + 1);
+    if (!msg->data) { free(msg); return -1; }
+    if (len > 0) memcpy(msg->data + LWS_PRE, data, len);
+    msg->len = len;
+    msg->is_binary = binary;
+    size_t msg_bytes = len + sizeof(*msg) + LWS_PRE + 1;
+    pthread_mutex_lock(&ws_queue_mutex);
+    if (conn->closed || conn->close_requested ||
+        conn->send_bytes > HML_WS_MAX_MESSAGE - msg_bytes) {
+        pthread_mutex_unlock(&ws_queue_mutex);
+        free(msg->data); free(msg);
+        return -1;
+    }
+    if (conn->send_tail) conn->send_tail->next = msg;
+    else conn->send_head = msg;
+    conn->send_tail = msg;
+    conn->send_bytes += msg_bytes;
+    if (conn->context) lws_cancel_service(conn->context);
+    pthread_mutex_unlock(&ws_queue_mutex);
+    return 0;
+}
+
+// Service thread, from a WRITEABLE callback: write one queued message and ask
+// for another callback if more are waiting. -1 means drop the connection.
+static int ws_flush_one(ws_connection_t *conn, struct lws *wsi) {
+    pthread_mutex_lock(&ws_queue_mutex);
+    ws_message_t *msg = conn->send_head;
+    if (msg) {
+        conn->send_head = msg->next;
+        if (!conn->send_head) conn->send_tail = NULL;
+        conn->send_bytes -= msg->len + sizeof(*msg) + LWS_PRE + 1;
+    }
+    int more = conn->send_head != NULL;
+    pthread_mutex_unlock(&ws_queue_mutex);
+    if (!msg) return 0;
+    int written = lws_write(wsi, msg->data + LWS_PRE, msg->len,
+                            msg->is_binary ? LWS_WRITE_BINARY : LWS_WRITE_TEXT);
+    int failed = written < 0 || (size_t)written < msg->len;
+    free(msg->data);
+    free(msg);
+    if (failed) return -1;
+    if (more) lws_callback_on_writable(wsi);
+    return 0;
+}
+
+// Service thread, from a RECEIVE callback. lws hands a message over in pieces
+// no bigger than the rx buffer; join them, and queue the message for recv()
+// once its last piece is in. -1 means drop the connection.
+static int ws_receive(ws_connection_t *conn, struct lws *wsi, const void *in, size_t len) {
+    const size_t max_payload = HML_WS_MAX_MESSAGE - sizeof(ws_message_t) - 1;
+    unsigned char *payload = NULL;
+    size_t payload_len = 0;
+    int is_binary = 0;
+
+    if (!conn->rx_buf && lws_is_final_fragment(wsi) && lws_remaining_packet_payload(wsi) == 0) {
+        if (len > max_payload) return -1;
+        payload = malloc(len + 1);
+        if (!payload) return -1;
+        if (len > 0) memcpy(payload, in, len);
+        payload[len] = '\0';
+        payload_len = len;
+        is_binary = lws_frame_is_binary(wsi);
+    } else {
+        if (!conn->rx_buf) conn->rx_binary = lws_frame_is_binary(wsi);
+        if (len > max_payload - conn->rx_len) return -1;
+        size_t needed = conn->rx_len + len + 1;
+        if (needed > conn->rx_cap) {
+            size_t new_cap = conn->rx_cap ? conn->rx_cap : 8192;
+            while (new_cap < needed && new_cap < max_payload + 1) {
+                new_cap = new_cap > (max_payload + 1) / 2
+                              ? (max_payload + 1)
+                              : new_cap * 2;
+            }
+            if (new_cap < needed) new_cap = needed;
+            unsigned char *grown = realloc(conn->rx_buf, new_cap);
+            if (!grown) return -1;
+            conn->rx_buf = grown;
+            conn->rx_cap = new_cap;
+        }
+        if (len > 0) memcpy(conn->rx_buf + conn->rx_len, in, len);
+        conn->rx_len += len;
+        if (!lws_is_final_fragment(wsi) || lws_remaining_packet_payload(wsi) > 0) return 0;
+
+        payload = conn->rx_buf;
+        payload[conn->rx_len] = '\0';
+        payload_len = conn->rx_len;
+        is_binary = conn->rx_binary;
+        conn->rx_buf = NULL;
+        conn->rx_len = 0;
+        conn->rx_cap = 0;
+    }
+
+    ws_message_t *msg = malloc(sizeof(ws_message_t));
+    if (!msg) {
+        free(payload);
+        return -1;
+    }
+    msg->data = payload;
+    msg->len = payload_len;
+    msg->is_binary = is_binary;
+    msg->next = NULL;
+
+    size_t msg_bytes = msg->len + sizeof(*msg) + 1;
+    pthread_mutex_lock(&ws_queue_mutex);
+    if (conn->closed || conn->recv_bytes > HML_WS_MAX_MESSAGE - msg_bytes) {
+        pthread_mutex_unlock(&ws_queue_mutex);
+        free(msg->data); free(msg);
+        return -1;
+    }
+    if (conn->msg_queue_tail) conn->msg_queue_tail->next = msg;
+    else conn->msg_queue_head = msg;
+    conn->msg_queue_tail = msg;
+    conn->recv_bytes += msg_bytes;
+    pthread_mutex_unlock(&ws_queue_mutex);
+    return 0;
+}
+
+static void ws_server_conn_unref(ws_connection_t *conn) {
+    if (atomic_fetch_sub(&conn->refs, 1) != 1) return;
+    ws_free_messages(conn->msg_queue_head);
+    ws_free_messages(conn->send_head);
+    free(conn->rx_buf);
     free(conn);
 }
 
 typedef struct ws_server {
     struct lws_context *context;
-    struct lws *pending_wsi;
-    ws_connection_t *pending_conn;
+    ws_connection_t *pending_head;  /* established, waiting for accept(), oldest first */
+    ws_connection_t *pending_tail;
+    int pending_count;
     int port;
-    int closed;
+    _Atomic int closed;
     pthread_t service_thread;
-    volatile int shutdown;
+    _Atomic int shutdown;
     pthread_mutex_t pending_mutex;
 } ws_server_t;
 
@@ -125,20 +289,30 @@ static void ws_connection_close(ws_connection_t *conn) {
     /* A server-side connection belongs to the server's lws context, which only
      * its service thread may touch. Ask that thread to close it: the wake-up
      * arrives as LWS_CALLBACK_EVENT_WAIT_CANCELLED, which requests a writeable
-     * callback, and returning -1 from that sends the close frame. The struct
-     * itself is released through its reference count: lws may already have
-     * destroyed the session (peer disconnected), in which case this drop is
-     * the last one and frees it. */
+     * callback, and that one writes what is still queued and then returns -1,
+     * which sends the close frame. The struct itself is released through its
+     * reference count: lws may already have destroyed the session (peer
+     * disconnected), in which case this drop is the last one and frees it. */
     if (!conn->has_own_thread) {
-        if (conn->wsi && !conn->closed) {
-            conn->close_requested = 1;
-            if (conn->context) {
-                lws_cancel_service(conn->context);
-            }
-        }
+        pthread_mutex_lock(&ws_queue_mutex);
+        int live = conn->wsi && !conn->closed;
+        if (live) conn->close_requested = 1;
         conn->closed = 1;
+        pthread_mutex_unlock(&ws_queue_mutex);
+        if (live && conn->context) {
+            lws_cancel_service(conn->context);
+        }
         ws_server_conn_unref(conn);
         return;
+    }
+
+    /* What was sent before close() still goes out, as it did when send()
+     * wrote directly. */
+    if (conn->established && !conn->closed && !conn->failed) {
+        for (int waited = 0; waited < WS_CLIENT_DRAIN_MS && !conn->closed && !ws_send_empty(conn); waited++) {
+            lws_cancel_service(conn->context);
+            usleep(1000);
+        }
     }
 
     conn->closed = 1;
@@ -150,30 +324,26 @@ static void ws_connection_close(ws_connection_t *conn) {
     // blocks until something happens, so setting the flag alone never gets
     // noticed and the join below waits forever. lws_cancel_service() is the
     // documented way to interrupt it from another thread.
-    if (conn->has_own_thread && conn->context) {
+    if (conn->context) {
         lws_cancel_service(conn->context);
     }
+    pthread_join(conn->service_thread, NULL);
 
-    if (conn->has_own_thread) {
-        pthread_join(conn->service_thread, NULL);
-    }
-
-    ws_message_t *msg = conn->msg_queue_head;
-    while (msg) {
-        ws_message_t *next = msg->next;
-        if (msg->data) free(msg->data);
-        free(msg);
-        msg = next;
-    }
+    pthread_mutex_lock(&ws_queue_mutex);
+    ws_message_t *received = conn->msg_queue_head;
     conn->msg_queue_head = NULL; /* recv may still look at the queue */
     conn->msg_queue_tail = NULL;
+    conn->recv_bytes = 0;
+    pthread_mutex_unlock(&ws_queue_mutex);
+    ws_free_messages(received);
+    ws_send_clear(conn);
+    free(conn->rx_buf);
+    conn->rx_buf = NULL;
+    conn->rx_len = 0;
+    conn->rx_cap = 0;
 
-    if (conn->send_buffer) {
-        free(conn->send_buffer);
-    }
-
-    if (conn->has_own_thread && conn->context) {
-        lws_context_destroy(conn->context);
+    if (conn->context) {
+        lws_context_destroy_locked(conn->context);
     }
 
     if (conn->owns_memory) {
@@ -209,7 +379,7 @@ static void ws_server_close_internal(ws_server_t *server) {
     // Destroying the context closes every live session, and those close
     // callbacks take pending_mutex, so the mutex outlives the context.
     if (server->context) {
-        lws_context_destroy(server->context);
+        lws_context_destroy_locked(server->context);
     }
     pthread_mutex_destroy(&server->pending_mutex);
     free(server);
@@ -239,6 +409,12 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
     ws_connection_t *conn = (ws_connection_t *)user;
 
     switch (reason) {
+        case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
+            /* lws_cancel_service() from send() or close(): something may be
+             * queued, so ask for a CLIENT_WRITEABLE */
+            lws_callback_on_writable_all_protocol(lws_get_context(wsi), lws_get_protocol(wsi));
+            break;
+
         case LWS_CALLBACK_CLIENT_ESTABLISHED:
             if (conn) {
                 conn->wsi = wsi;
@@ -247,51 +423,28 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             break;
 
         case LWS_CALLBACK_CLIENT_RECEIVE:
-            if (conn) {
-                ws_message_t *msg = malloc(sizeof(ws_message_t));
-                if (!msg) break;
-
-                msg->len = len;
-                msg->data = malloc(len + 1);
-                if (!msg->data) {
-                    free(msg);
-                    break;
-                }
-                memcpy(msg->data, in, len);
-                msg->data[len] = '\0';
-                msg->is_binary = lws_frame_is_binary(wsi);
-                msg->next = NULL;
-
-                if (conn->msg_queue_tail) {
-                    conn->msg_queue_tail->next = msg;
-                } else {
-                    conn->msg_queue_head = msg;
-                }
-                conn->msg_queue_tail = msg;
-            }
+            if (conn && ws_receive(conn, wsi, in, len) < 0) return -1;
             break;
 
         case LWS_CALLBACK_CLIENT_WRITEABLE:
-            if (conn && conn->send_pending && conn->send_buffer) {
-                lws_write(wsi, (unsigned char *)conn->send_buffer + LWS_PRE,
-                         conn->send_len, LWS_WRITE_TEXT);
-                free(conn->send_buffer);
-                conn->send_buffer = NULL;
-                conn->send_pending = 0;
-            }
+            if (conn && ws_flush_one(conn, wsi) < 0) return -1;
             break;
 
         case LWS_CALLBACK_CLIENT_CLOSED: /* how lws reports a client connection closing */
         case LWS_CALLBACK_CLOSED:
             if (conn) {
+                pthread_mutex_lock(&ws_queue_mutex);
                 conn->closed = 1;
+                pthread_mutex_unlock(&ws_queue_mutex);
             }
             break;
 
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
             if (conn) {
+                pthread_mutex_lock(&ws_queue_mutex);
                 conn->failed = 1;
                 conn->closed = 1;
+                pthread_mutex_unlock(&ws_queue_mutex);
             }
             break;
 
@@ -315,12 +468,13 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
     switch (reason) {
         case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
             /* lws_cancel_service() from another thread: a connection may
-             * have been closed; let each check in SERVER_WRITEABLE */
+             * have something queued or have been closed; let each check in
+             * SERVER_WRITEABLE */
             lws_callback_on_writable_all_protocol(lws_get_context(wsi), lws_get_protocol(wsi));
             break;
 
         case LWS_CALLBACK_ESTABLISHED: {
-            if (!user) break;
+            if (!user || !server) break;
             conn = calloc(1, sizeof(ws_connection_t));
             if (!conn) return -1;  /* refuse the connection */
             conn->wsi = wsi;
@@ -328,63 +482,45 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
             conn->shutdown = 0;
             conn->has_own_thread = 0;
             conn->owns_memory = 1;
-            atomic_store(&conn->refs, 2);  /* the session + the pending slot / accept() handle */
+            /* Queue it for accept(); connections that arrive together all
+             * wait their turn. */
+            pthread_mutex_lock(&server->pending_mutex);
+            int queued = server->pending_count < HML_WS_MAX_PENDING;
+            if (queued) {
+                atomic_store(&conn->refs, 2);  /* the session + the accept() handle */
+                conn->pending = 1;
+                if (server->pending_tail) server->pending_tail->pending_next = conn;
+                else server->pending_head = conn;
+                server->pending_tail = conn;
+                server->pending_count++;
+            }
+            pthread_mutex_unlock(&server->pending_mutex);
+            if (!queued) {
+                free(conn);
+                return -1;  /* nobody is accepting: refuse it */
+            }
             *(ws_connection_t **)user = conn;
-            int parked = 0;
-            if (server) {
-                pthread_mutex_lock(&server->pending_mutex);
-                if (!server->pending_wsi) {
-                    server->pending_wsi = wsi;
-                    server->pending_conn = conn;
-                    parked = 1;
-                }
-                pthread_mutex_unlock(&server->pending_mutex);
-            }
-            if (!parked) {
-                /* nobody will ever accept() it: only the session holds it */
-                ws_server_conn_unref(conn);
-            }
             break;
         }
 
         case LWS_CALLBACK_RECEIVE:
-            if (conn) {
-                ws_message_t *msg = malloc(sizeof(ws_message_t));
-                if (!msg) break;
-
-                msg->len = len;
-                msg->data = malloc(len + 1);
-                if (!msg->data) {
-                    free(msg);
-                    break;
-                }
-                memcpy(msg->data, in, len);
-                msg->data[len] = '\0';
-                msg->is_binary = lws_frame_is_binary(wsi);
-                msg->next = NULL;
-
-                if (conn->msg_queue_tail) {
-                    conn->msg_queue_tail->next = msg;
-                } else {
-                    conn->msg_queue_head = msg;
-                }
-                conn->msg_queue_tail = msg;
-            }
+            if (conn && ws_receive(conn, wsi, in, len) < 0) return -1;
             break;
 
         case LWS_CALLBACK_SERVER_WRITEABLE:
-            if (conn && conn->close_requested) {
+            if (!conn) break;
+            if (conn->close_requested && !conn->close_timer_set) {
+                /* What was sent before close() still goes out first, within a deadline. */
+                conn->close_timer_set = 1;
+                lws_set_timeout(wsi, PENDING_TIMEOUT_CLOSE_SEND, WS_CLOSE_FLUSH_S);
+            }
+            if (ws_flush_one(conn, wsi) < 0) return -1;
+            if (conn->close_requested && ws_send_empty(conn)) {
                 conn->close_requested = 0;
                 lws_close_reason(wsi, LWS_CLOSE_STATUS_NORMAL, NULL, 0);
                 return -1; /* lws sends the close frame and drops the connection */
             }
-            if (conn && conn->send_pending && conn->send_buffer) {
-                lws_write(wsi, (unsigned char *)conn->send_buffer + LWS_PRE,
-                         conn->send_len, LWS_WRITE_TEXT);
-                free(conn->send_buffer);
-                conn->send_buffer = NULL;
-                conn->send_pending = 0;
-            }
+            if (conn->close_requested) lws_callback_on_writable(wsi);
             break;
 
         case LWS_CALLBACK_CLOSED:
@@ -393,15 +529,29 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
              * context is destroyed); release the session's reference once. */
             if (conn && !conn->session_gone) {
                 conn->session_gone = 1;
+                pthread_mutex_lock(&ws_queue_mutex);
                 conn->closed = 1;
                 conn->wsi = NULL;
+                pthread_mutex_unlock(&ws_queue_mutex);
+                ws_send_clear(conn);
+                free(conn->rx_buf);
+                conn->rx_buf = NULL;
+                conn->rx_len = 0;
+                conn->rx_cap = 0;
                 *(ws_connection_t **)user = NULL;
                 int was_pending = 0;
                 if (server) {
                     pthread_mutex_lock(&server->pending_mutex);
-                    if (server->pending_conn == conn) {
-                        server->pending_wsi = NULL;
-                        server->pending_conn = NULL;
+                    if (conn->pending) {
+                        ws_connection_t **pp = &server->pending_head, *prev = NULL;
+                        while (*pp && *pp != conn) { prev = *pp; pp = &(*pp)->pending_next; }
+                        if (*pp) {
+                            *pp = conn->pending_next;
+                            if (server->pending_tail == conn) server->pending_tail = prev;
+                            server->pending_count--;
+                        }
+                        conn->pending = 0;
+                        conn->pending_next = NULL;
                         was_pending = 1;
                     }
                     pthread_mutex_unlock(&server->pending_mutex);
@@ -544,7 +694,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     };
     info.protocols = ws_protocols;
 
-    conn->context = (lws_configure_macos_ca_file(), lws_create_context(&info));
+    conn->context = lws_create_context_locked(&info);
     if (!conn->context) {
         free(conn);
         ctx->exception_state.is_throwing = 1;
@@ -572,7 +722,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
         free(conn);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("Failed to connect");
@@ -596,7 +746,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     if (conn->failed || conn->closed || !conn->established) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
         free(conn);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("WebSocket connection failed or timed out");
@@ -612,7 +762,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
     int conn_rc = pthread_create(&conn->service_thread, &conn_attr, ws_service_thread, conn);
     pthread_attr_destroy(&conn_attr);
     if (conn_rc != 0) {
-        lws_context_destroy(conn->context);
+        lws_context_destroy_locked(conn->context);
         free(conn);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("Failed to create service thread");
@@ -677,23 +827,7 @@ Value builtin_lws_ws_send_text(Value *args, int num_args, ExecutionContext *ctx)
     }
 
     const char *text = args[1].as.as_string->data;
-    size_t len = strlen(text);
-
-    unsigned char *buf = malloc(LWS_PRE + len);
-    if (!buf) {
-        return val_i32(-1);
-    }
-
-    memcpy(buf + LWS_PRE, text, len);
-    int written = lws_write(conn->wsi, buf + LWS_PRE, len, LWS_WRITE_TEXT);
-    free(buf);
-
-    if (written < 0) {
-        return val_i32(-1);
-    }
-
-    lws_cancel_service(conn->context);
-    return val_i32(0);
+    return val_i32(ws_enqueue(conn, text, strlen(text), 0));
 }
 
 // __lws_ws_send_binary(conn: websocket, data: buffer): i32
@@ -729,23 +863,7 @@ Value builtin_lws_ws_send_binary(Value *args, int num_args, ExecutionContext *ct
     }
 
     Buffer *buffer = args[1].as.as_buffer;
-    size_t len = buffer->length;
-
-    unsigned char *buf = malloc(LWS_PRE + len);
-    if (!buf) {
-        return val_i32(-1);
-    }
-
-    memcpy(buf + LWS_PRE, buffer->data, len);
-    int written = lws_write(conn->wsi, buf + LWS_PRE, len, LWS_WRITE_BINARY);
-    free(buf);
-
-    if (written < 0) {
-        return val_i32(-1);
-    }
-
-    lws_cancel_service(conn->context);
-    return val_i32(0);
+    return val_i32(ws_enqueue(conn, buffer->data, buffer->length, 1));
 }
 
 // __lws_ws_recv(conn: websocket, timeout_ms: i32): ptr
@@ -768,8 +886,7 @@ Value builtin_lws_ws_recv(Value *args, int num_args, ExecutionContext *ctx) {
         ctx->exception_state.exception_value = val_string("__lws_ws_recv() expects websocket or ptr as first argument");
         return val_null();
     }
-    /* a closed connection still delivers what it received first */
-    if (!conn || (conn->closed && !conn->msg_queue_head)) {
+    if (!conn) {
         return val_null();
     }
 
@@ -777,18 +894,23 @@ Value builtin_lws_ws_recv(Value *args, int num_args, ExecutionContext *ctx) {
     int iterations = timeout_ms > 0 ? (timeout_ms / 10) : -1;
 
     while (iterations != 0) {
-        if (conn->msg_queue_head) {
-            ws_message_t *msg = conn->msg_queue_head;
+        pthread_mutex_lock(&ws_queue_mutex);
+        ws_message_t *msg = conn->msg_queue_head;
+        if (msg) {
             conn->msg_queue_head = msg->next;
             if (!conn->msg_queue_head) {
                 conn->msg_queue_tail = NULL;
             }
+            conn->recv_bytes -= msg->len + sizeof(*msg) + 1;
             msg->next = NULL;
-            return val_ptr(msg);
         }
+        /* a closed connection still delivers what it received first */
+        int closed = conn->closed;
+        pthread_mutex_unlock(&ws_queue_mutex);
+        if (msg) return val_ptr(msg);
+        if (closed) return val_null();
 
         usleep(10000);  // 10ms sleep
-        if (conn->closed && !conn->msg_queue_head) return val_null();
         if (iterations > 0) iterations--;
     }
 
@@ -998,7 +1120,7 @@ Value builtin_lws_ws_server_create(Value *args, int num_args, ExecutionContext *
     };
     info.protocols = server_protocols;
 
-    server->context = (lws_configure_macos_ca_file(), lws_create_context(&info));
+    server->context = lws_create_context_locked(&info);
     if (!server->context) {
         pthread_mutex_destroy(&server->pending_mutex);
         free(server);
@@ -1014,7 +1136,7 @@ Value builtin_lws_ws_server_create(Value *args, int num_args, ExecutionContext *
     int srv_rc = pthread_create(&server->service_thread, &srv_attr, ws_server_service_thread, server);
     pthread_attr_destroy(&srv_attr);
     if (srv_rc != 0) {
-        lws_context_destroy(server->context);
+        lws_context_destroy_locked(server->context);
         pthread_mutex_destroy(&server->pending_mutex);
         free(server);
         ctx->exception_state.is_throwing = 1;
@@ -1087,11 +1209,13 @@ Value builtin_lws_ws_server_accept(Value *args, int num_args, ExecutionContext *
         }
 
         pthread_mutex_lock(&server->pending_mutex);
-        ws_connection_t *conn = NULL;
-        if (server->pending_wsi) {
-            conn = server->pending_conn;
-            server->pending_wsi = NULL;
-            server->pending_conn = NULL;
+        ws_connection_t *conn = server->pending_head;
+        if (conn) {
+            server->pending_head = conn->pending_next;
+            if (!server->pending_head) server->pending_tail = NULL;
+            server->pending_count--;
+            conn->pending = 0;
+            conn->pending_next = NULL;
         }
         pthread_mutex_unlock(&server->pending_mutex);
 
