@@ -111,6 +111,14 @@
 #define HML_WS_CONNECT_TIMEOUT_MS 10000
 #define HML_WS_CONNECT_POLL_US    10000
 
+// lws hands a received message over in pieces of at most the protocol's rx
+// buffer (4096 bytes); the pieces are joined back into one message up to this
+// size, and a peer that sends a bigger one is disconnected.
+#define HML_WS_MAX_MESSAGE (64u * 1024u * 1024u)
+// Connections the server has completed but accept() has not taken yet. More
+// than this and new ones are refused.
+#define HML_WS_MAX_PENDING 1024
+
 // ========== I/O LIMITS ==========
 
 // File read chunk size

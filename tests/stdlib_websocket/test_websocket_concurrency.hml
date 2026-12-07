@@ -1,0 +1,218 @@
+// Test the WebSocket server under the load a game server puts on it
+// Requires: libwebsockets-dev installed, make stdlib
+// Run with: ./hemlock tests/stdlib_websocket/test_websocket_concurrency.hml
+//
+// Three bugs this guards against:
+// - accept() had room for one waiting connection, so clients that connected
+//   together were never accepted;
+// - a message bigger than lws's 4096-byte rx buffer arrived as several
+//   messages;
+// - send() wrote to the socket from the script thread while the service
+//   thread was using it, and recv() took from a queue the service thread was
+//   appending to without a lock: bursts of traffic corrupted frames.
+
+import { WebSocket, WebSocketServer } from "@stdlib/websocket";
+import { sleep } from "@stdlib/time";
+
+print("Testing WebSocket concurrency...");
+
+let tests_passed = 0;
+let tests_failed = 0;
+
+let PORT = 9005;
+let CLIENTS = 4;
+
+async fn connect_client(url) {
+    return WebSocket(url);
+}
+
+async fn accept_all(srv, n) {
+    let conns = [];
+    let tries = 0;
+    while (conns.length < n && tries < 50) {
+        let c = srv.accept(100);
+        if (c != null) { conns.push(c); }
+        tries = tries + 1;
+    }
+    return conns;
+}
+
+// Each client sends `count` numbered messages as fast as it can
+async fn send_burst(ws, id, count) {
+    let k = 0;
+    while (k < count) {
+        let b = buffer(8 + k % 64);
+        b.write_u32_le(0, id);
+        b.write_u32_le(4, k);
+        ws.send_binary(b);
+        k = k + 1;
+    }
+    return count;
+}
+
+// Count what one server connection receives; every message must be intact and in order
+async fn drain(ws, id, count) {
+    let next = 0;
+    let bad = 0;
+    let idle = 0;
+    while (next < count && idle < 30) {
+        let msg = ws.recv(100);
+        if (msg == null) { idle = idle + 1; continue; }
+        idle = 0;
+        let b = msg.binary;
+        if (msg.type != "binary" || b.length != 8 + next % 64 ||
+            b.read_u32_le(0) != id || b.read_u32_le(4) != next) {
+            bad = bad + 1;
+        }
+        next = next + 1;
+    }
+    return { got: next, bad: bad };
+}
+
+let server = WebSocketServer("127.0.0.1", PORT);
+defer server.close();
+let url = "ws://127.0.0.1:" + PORT;
+
+// Test 1: clients that connect at the same moment are all accepted
+print("Test 1: " + CLIENTS + " clients connect at once");
+let clients = [];
+let conns = [];
+try {
+    let tasks = [];
+    let i = 0;
+    while (i < CLIENTS) {
+        tasks.push(spawn(connect_client, url));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < CLIENTS) {
+        clients.push(join(tasks[i]));
+        i = i + 1;
+    }
+    let accepted = accept_all(server, CLIENTS);
+    assert(accepted.length == CLIENTS, "accepted " + accepted.length + " of " + CLIENTS);
+    // accept order is not connect order: each client says who it is, and
+    // conns[i] becomes client i's connection
+    i = 0;
+    while (i < CLIENTS) {
+        let b = buffer(4);
+        b.write_u32_le(0, i);
+        clients[i].send_binary(b);
+        conns.push(null);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < CLIENTS) {
+        let m = accepted[i].recv(2000);
+        assert(m != null, "no hello on connection " + i);
+        conns[m.binary.read_u32_le(0)] = accepted[i];
+        i = i + 1;
+    }
+    print("✓ All " + CLIENTS + " accepted");
+    tests_passed = tests_passed + 1;
+} catch (e) {
+    print("✗ Test 1 failed: " + e);
+    tests_failed = tests_failed + 1;
+}
+
+// Test 2: a message bigger than the rx buffer arrives whole
+print("Test 2: 100 KB message");
+try {
+    assert(conns.length > 0, "needs a connection from test 1");
+    let big = buffer(100000);
+    let i = 0;
+    while (i < big.length) {
+        big[i] = i % 251;
+        i = i + 1;
+    }
+    clients[0].send_binary(big);
+    let msg = null;
+    let polls = 0;
+    while (msg == null && polls < 50) {
+        msg = conns[0].recv(100);
+        polls = polls + 1;
+    }
+    assert(msg != null, "nothing arrived");
+    assert(msg.binary.length == 100000, "arrived as " + msg.binary.length + " bytes");
+    assert(msg.binary[99999] == 99999 % 251, "content changed");
+    let extra = conns[0].recv(200);
+    assert(extra == null, "a second piece arrived");
+    // and the other way, server to client
+    conns[0].send_binary(big);
+    msg = null;
+    polls = 0;
+    while (msg == null && polls < 50) {
+        msg = clients[0].recv(100);
+        polls = polls + 1;
+    }
+    assert(msg != null && msg.binary.length == 100000, "server to client did not arrive whole");
+    print("✓ 100000 bytes arrived as one message both ways");
+    tests_passed = tests_passed + 1;
+} catch (e) {
+    print("✗ Test 2 failed: " + e);
+    tests_failed = tests_failed + 1;
+}
+
+// Test 3: every client bursts while the server receives on all connections
+print("Test 3: concurrent bursts");
+try {
+    assert(conns.length == CLIENTS, "needs the connections from test 1");
+    let COUNT = 2000;
+    let drains = [];
+    let i = 0;
+    while (i < CLIENTS) {
+        drains.push(spawn(drain, conns[i], i, COUNT));
+        i = i + 1;
+    }
+    let senders = [];
+    i = 0;
+    while (i < CLIENTS) {
+        senders.push(spawn(send_burst, clients[i], i, COUNT));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < CLIENTS) {
+        join(senders[i]);
+        i = i + 1;
+    }
+    let total = 0;
+    let bad = 0;
+    i = 0;
+    while (i < CLIENTS) {
+        let r = join(drains[i]);
+        total = total + r.got;
+        bad = bad + r.bad;
+        i = i + 1;
+    }
+    assert(bad == 0, bad + " messages arrived damaged or out of order");
+    assert(total == CLIENTS * COUNT, "received " + total + " of " + (CLIENTS * COUNT));
+    print("✓ " + total + " messages intact and in order");
+    tests_passed = tests_passed + 1;
+} catch (e) {
+    print("✗ Test 3 failed: " + e);
+    tests_failed = tests_failed + 1;
+}
+
+let c = 0;
+while (c < clients.length) {
+    clients[c].close();
+    c = c + 1;
+}
+
+print("");
+print("========================================");
+print("WebSocket Concurrency Tests Summary:");
+print("  Passed: " + tests_passed);
+print("  Failed: " + tests_failed);
+print("========================================");
+
+if (tests_failed > 0) {
+    print("");
+    print("Some tests failed. Common issues:");
+    print("  - lws_wrapper.so not compiled (run: make stdlib)");
+    print("  - libwebsockets not installed");
+    print("  - Port 9005 already in use");
+}
+
+print("");
+assert(tests_failed == 0, "All WebSocket concurrency tests should pass");

@@ -1800,6 +1800,11 @@ typedef struct hml_ws_connection {
     int has_own_thread;
     int owns_memory;
     struct hml_ws_connection *server_next;
+    struct hml_ws_connection *pending_next; /* server: accept() queue */
+    int pending;                            /* server: in the accept() queue */
+    unsigned char *rx_buf;                  /* service thread only: a message still arriving */
+    size_t rx_len;
+    int rx_binary;
     _Atomic int close_requested; /* server side: close() called, lws not told yet */
     int close_timer_set;         /* service thread only: the flush-then-close deadline is armed */
 } hml_ws_connection_t;
@@ -1851,6 +1856,42 @@ static int hml_ws_enqueue(hml_ws_connection_t *conn, const void *data,
 #define HML_WS_CLOSE_FLUSH_S 5      /* server: seconds close() waits for queued sends */
 #define HML_WS_CLIENT_DRAIN_MS 1000 /* client: ms close() waits for queued sends */
 
+/* Service thread, from a RECEIVE callback. lws hands a message over in pieces
+ * no bigger than the protocol's rx buffer (4096 bytes); join them and queue
+ * the message for recv() once its last piece is in. -1 drops the connection. */
+static int hml_ws_receive(hml_ws_connection_t *conn, struct lws *wsi, const void *in, size_t len) {
+    if (!conn->rx_buf) conn->rx_binary = lws_frame_is_binary(wsi);
+    if (len > HML_WS_SEND_LIMIT - sizeof(hml_ws_message_t) - 1 - conn->rx_len) return -1;
+    unsigned char *grown = realloc(conn->rx_buf, conn->rx_len + len + 1);
+    if (!grown) return -1;
+    conn->rx_buf = grown;
+    memcpy(conn->rx_buf + conn->rx_len, in, len);
+    conn->rx_len += len;
+    if (!lws_is_final_fragment(wsi) || lws_remaining_packet_payload(wsi) > 0) return 0;
+
+    hml_ws_message_t *msg = malloc(sizeof(hml_ws_message_t));
+    if (!msg) return -1;
+    msg->data = conn->rx_buf;
+    msg->data[conn->rx_len] = '\0';
+    msg->len = conn->rx_len;
+    msg->is_binary = conn->rx_binary;
+    msg->next = NULL;
+    conn->rx_buf = NULL;
+    conn->rx_len = 0;
+
+    pthread_mutex_lock(&hml_ws_send_mutex);
+    if (conn->closed || conn->recv_bytes > HML_WS_SEND_LIMIT - msg->len - sizeof(*msg) - 1) {
+        pthread_mutex_unlock(&hml_ws_send_mutex);
+        free(msg->data); free(msg); return -1;
+    }
+    if (conn->msg_queue_tail) conn->msg_queue_tail->next = msg;
+    else conn->msg_queue_head = msg;
+    conn->msg_queue_tail = msg;
+    conn->recv_bytes += msg->len + sizeof(*msg) + 1;
+    pthread_mutex_unlock(&hml_ws_send_mutex);
+    return 0;
+}
+
 static int hml_ws_send_empty(hml_ws_connection_t *conn) {
     pthread_mutex_lock(&hml_ws_send_mutex);
     int empty = conn->send_head == NULL;
@@ -1883,8 +1924,8 @@ static int hml_ws_flush_one(hml_ws_connection_t *conn, struct lws *wsi) {
 // WebSocket server structure
 typedef struct {
     struct lws_context *context;
-    struct lws *pending_wsi;
-    hml_ws_connection_t *pending_conn;
+    hml_ws_connection_t *pending_head; /* established, waiting for accept(), oldest first */
+    hml_ws_connection_t *pending_tail;
     int port;
     _Atomic int closed;
     pthread_t service_thread;
@@ -1935,36 +1976,7 @@ static int hml_ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             break;
 
         case LWS_CALLBACK_CLIENT_RECEIVE:
-            if (conn) {
-                hml_ws_message_t *msg = malloc(sizeof(hml_ws_message_t));
-                if (!msg) break;
-
-                msg->len = len;
-                msg->data = malloc(len + 1);
-                if (!msg->data) {
-                    free(msg);
-                    break;
-                }
-                memcpy(msg->data, in, len);
-                msg->data[len] = '\0';
-                msg->is_binary = lws_frame_is_binary(wsi);
-                msg->next = NULL;
-
-                pthread_mutex_lock(&hml_ws_send_mutex);
-                if (conn->closed || len > HML_WS_SEND_LIMIT - sizeof(*msg) - 1 ||
-                    conn->recv_bytes > HML_WS_SEND_LIMIT - len - sizeof(*msg) - 1) {
-                    pthread_mutex_unlock(&hml_ws_send_mutex);
-                    free(msg->data); free(msg); return -1;
-                }
-                if (conn->msg_queue_tail) {
-                    conn->msg_queue_tail->next = msg;
-                } else {
-                    conn->msg_queue_head = msg;
-                }
-                conn->msg_queue_tail = msg;
-                conn->recv_bytes += len + sizeof(*msg) + 1;
-                pthread_mutex_unlock(&hml_ws_send_mutex);
-            }
+            if (conn && hml_ws_receive(conn, wsi, in, len) < 0) return -1;
             break;
 
         case LWS_CALLBACK_CLIENT_WRITEABLE:
@@ -2031,47 +2043,18 @@ static int hml_ws_server_callback(struct lws *wsi, enum lws_callback_reasons rea
                 conn->has_own_thread = 0;
                 conn->owns_memory = 0;
             }
-            if (server) {
-                pthread_mutex_lock(&server->pending_mutex);
-                if (!server->pending_wsi) {
-                    server->pending_wsi = wsi;
-                    server->pending_conn = conn;
-                }
-                pthread_mutex_unlock(&server->pending_mutex);
-            }
+            /* Queue it for accept(); connections that arrive together all
+             * wait their turn. */
+            pthread_mutex_lock(&server->pending_mutex);
+            conn->pending = 1;
+            if (server->pending_tail) server->pending_tail->pending_next = conn;
+            else server->pending_head = conn;
+            server->pending_tail = conn;
+            pthread_mutex_unlock(&server->pending_mutex);
             break;
 
         case LWS_CALLBACK_RECEIVE:
-            if (conn) {
-                hml_ws_message_t *msg = malloc(sizeof(hml_ws_message_t));
-                if (!msg) break;
-
-                msg->len = len;
-                msg->data = malloc(len + 1);
-                if (!msg->data) {
-                    free(msg);
-                    break;
-                }
-                memcpy(msg->data, in, len);
-                msg->data[len] = '\0';
-                msg->is_binary = lws_frame_is_binary(wsi);
-                msg->next = NULL;
-
-                pthread_mutex_lock(&hml_ws_send_mutex);
-                if (conn->closed || len > HML_WS_SEND_LIMIT - sizeof(*msg) - 1 ||
-                    conn->recv_bytes > HML_WS_SEND_LIMIT - len - sizeof(*msg) - 1) {
-                    pthread_mutex_unlock(&hml_ws_send_mutex);
-                    free(msg->data); free(msg); return -1;
-                }
-                if (conn->msg_queue_tail) {
-                    conn->msg_queue_tail->next = msg;
-                } else {
-                    conn->msg_queue_head = msg;
-                }
-                conn->msg_queue_tail = msg;
-                conn->recv_bytes += len + sizeof(*msg) + 1;
-                pthread_mutex_unlock(&hml_ws_send_mutex);
-            }
+            if (conn && hml_ws_receive(conn, wsi, in, len) < 0) return -1;
             break;
 
         case LWS_CALLBACK_SERVER_WRITEABLE:
@@ -2104,6 +2087,24 @@ static int hml_ws_server_callback(struct lws *wsi, enum lws_callback_reasons rea
                 }
                 pthread_mutex_unlock(&hml_ws_send_mutex);
                 hml_ws_send_clear(conn);
+                free(conn->rx_buf);
+                conn->rx_buf = NULL;
+                conn->rx_len = 0;
+                /* never accepted: take it out of the queue (the server frees it) */
+                if (server) {
+                    pthread_mutex_lock(&server->pending_mutex);
+                    if (conn->pending) {
+                        hml_ws_connection_t **pp = &server->pending_head, *prev = NULL;
+                        while (*pp && *pp != conn) { prev = *pp; pp = &(*pp)->pending_next; }
+                        if (*pp) {
+                            *pp = conn->pending_next;
+                            if (server->pending_tail == conn) server->pending_tail = prev;
+                        }
+                        conn->pending = 0;
+                        conn->pending_next = NULL;
+                    }
+                    pthread_mutex_unlock(&server->pending_mutex);
+                }
             }
             break;
 
@@ -2470,7 +2471,11 @@ HmlValue hml_lws_ws_close(HmlValue conn_val) {
         pthread_mutex_unlock(&hml_ws_send_mutex);
 
         /* A server connection's queue is its service thread's to flush and free. */
-        if (!server_side) hml_ws_send_clear(conn);
+        if (!server_side) {
+            hml_ws_send_clear(conn);
+            free(conn->rx_buf);
+            conn->rx_buf = NULL;
+        }
 
         if (conn->has_own_thread && conn->context) {
             lws_context_destroy(conn->context);
@@ -2567,11 +2572,12 @@ HmlValue hml_lws_ws_server_accept(HmlValue server_val, HmlValue timeout_val) {
         }
 
         pthread_mutex_lock(&server->pending_mutex);
-        hml_ws_connection_t *conn = NULL;
-        if (server->pending_wsi) {
-            conn = server->pending_conn;
-            server->pending_wsi = NULL;
-            server->pending_conn = NULL;
+        hml_ws_connection_t *conn = server->pending_head;
+        if (conn) {
+            server->pending_head = conn->pending_next;
+            if (!server->pending_head) server->pending_tail = NULL;
+            conn->pending = 0;
+            conn->pending_next = NULL;
         }
         pthread_mutex_unlock(&server->pending_mutex);
 
@@ -2609,10 +2615,12 @@ HmlValue hml_lws_ws_server_close(HmlValue server_val) {
             lws_cancel_service(server->context);
         }
         pthread_join(server->service_thread, NULL);
-        pthread_mutex_destroy(&server->pending_mutex);
+        // Destroying the context closes every live session, and those close
+        // callbacks take pending_mutex, so the mutex outlives the context.
         if (server->context) {
             lws_context_destroy(server->context);
         }
+        pthread_mutex_destroy(&server->pending_mutex);
         hml_ws_connection_t *conn = server->connections;
         while (conn) {
             hml_ws_connection_t *next = conn->server_next;
@@ -2622,6 +2630,7 @@ HmlValue hml_lws_ws_server_close(HmlValue server_val) {
                 hml_ws_message_t *next_msg = msg->next;
                 free(msg->data); free(msg); msg = next_msg;
             }
+            free(conn->rx_buf);
             free(conn);
             conn = next;
         }
