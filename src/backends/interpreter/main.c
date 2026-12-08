@@ -82,14 +82,17 @@ static void run_source(const char *source, int argc, char **argv, int stack_dept
 
     eval_program(statements, stmt_count, env, ctx);
 
-    // Cleanup
+    // Cleanup (drain short-lived unjoined tasks first; if daemon/detached tasks
+    // remain alive, skip freeing shared AST/env so worker threads never UAF).
     exec_context_free(ctx);
-    env_break_cycles(env);  // Break circular references before release
-    env_release(env);
-    for (int i = 0; i < stmt_count; i++) {
-        stmt_free(statements[i]);
+    if (interpreter_drain_active_tasks(100)) {
+        env_break_cycles(env);  // Break circular references before release
+        env_release(env);
+        for (int i = 0; i < stmt_count; i++) {
+            stmt_free(statements[i]);
+        }
+        free(statements);
     }
-    free(statements);
 }
 
 // Check if this executable has an embedded HMLB payload
@@ -314,16 +317,18 @@ static int run_embedded_payload(uint8_t *payload, size_t payload_size, int argc,
 
     // Cleanup
     exec_context_free(ctx);
-    env_break_cycles(env);
-    env_release(env);
+    if (interpreter_drain_active_tasks(100)) {
+        env_break_cycles(env);
+        env_release(env);
 
-    for (int i = 0; i < stmt_count; i++) {
-        stmt_free(statements[i]);
+        for (int i = 0; i < stmt_count; i++) {
+            stmt_free(statements[i]);
+        }
+        free(statements);
+
+        ffi_cleanup();
+        set_current_source_file(NULL);
     }
-    free(statements);
-
-    ffi_cleanup();
-    set_current_source_file(NULL);
 
     return 0;
 }
@@ -423,15 +428,17 @@ static void run_file(const char *path, int argc, char **argv, int stack_depth,
         // Execute with module system
         int result = execute_file_with_modules(path, global_env, argc, argv, ctx);
 
-        env_break_cycles(global_env);  // Break circular references before release
-        env_release(global_env);
         exec_context_free(ctx);
-        free(source);
+        if (!interpreter_has_active_tasks()) {
+            env_break_cycles(global_env);  // Break circular references before release
+            env_release(global_env);
+            free(source);
 
-        // Cleanup FFI and source tracking
-        ffi_cleanup();
-        set_current_source_file(NULL);
-        set_current_source_code(NULL);
+            // Cleanup FFI and source tracking
+            ffi_cleanup();
+            set_current_source_file(NULL);
+            set_current_source_code(NULL);
+        }
 
         if (result != 0) {
             exit(1);
@@ -439,12 +446,14 @@ static void run_file(const char *path, int argc, char **argv, int stack_depth,
     } else {
         // Use traditional execution
         run_source(source, argc, argv, stack_depth, sandbox_flags, sandbox_root);
-        free(source);
+        if (!interpreter_has_active_tasks()) {
+            free(source);
 
-        // Cleanup FFI and source tracking
-        ffi_cleanup();
-        set_current_source_file(NULL);
-        set_current_source_code(NULL);
+            // Cleanup FFI and source tracking
+            ffi_cleanup();
+            set_current_source_file(NULL);
+            set_current_source_code(NULL);
+        }
     }
 }
 
@@ -925,16 +934,18 @@ static void run_compiled_file(const char *path, int argc, char **argv, int stack
 
     // Cleanup
     exec_context_free(ctx);
-    env_break_cycles(env);
-    env_release(env);
+    if (interpreter_drain_active_tasks(100)) {
+        env_break_cycles(env);
+        env_release(env);
 
-    for (int i = 0; i < stmt_count; i++) {
-        stmt_free(statements[i]);
+        for (int i = 0; i < stmt_count; i++) {
+            stmt_free(statements[i]);
+        }
+        free(statements);
+
+        ffi_cleanup();
+        set_current_source_file(NULL);
     }
-    free(statements);
-
-    ffi_cleanup();
-    set_current_source_file(NULL);
 }
 
 // Check if file has a compiled bundle extension
@@ -1072,17 +1083,18 @@ static void run_repl(int stack_depth) {
     }
 
     // Cleanup FFI
-    ffi_cleanup();
-
     exec_context_free(ctx);
-    env_break_cycles(env);  // Break circular references before release
-    env_release(env);
+    if (interpreter_drain_active_tasks(100)) {
+        ffi_cleanup();
+        env_break_cycles(env);  // Break circular references before release
+        env_release(env);
 
-    for (int h = 0; h < history_count; h++) {
-        for (int i = 0; i < history[h].count; i++) {
-            stmt_free(history[h].statements[i]);
+        for (int h = 0; h < history_count; h++) {
+            for (int i = 0; i < history[h].count; i++) {
+                stmt_free(history[h].statements[i]);
+            }
+            free(history[h].statements);
         }
-        free(history[h].statements);
     }
     free(history);
 }
@@ -1366,19 +1378,21 @@ static int run_profile(int argc, char **argv) {
 
     // Cleanup
     exec_context_free(ctx);
-    env_break_cycles(env);
-    env_release(env);
-    for (int i = 0; i < stmt_count; i++) {
-        stmt_free(statements[i]);
+    if (interpreter_drain_active_tasks(100)) {
+        env_break_cycles(env);
+        env_release(env);
+        for (int i = 0; i < stmt_count; i++) {
+            stmt_free(statements[i]);
+        }
+        free(statements);
+        free(source);
+        profiler_free(profiler);
+        ffi_cleanup();
+        set_current_source_file(NULL);
+        set_current_source_code(NULL);
+        cleanup_object_types();
+        cleanup_enum_types();
     }
-    free(statements);
-    free(source);
-    profiler_free(profiler);
-    ffi_cleanup();
-    set_current_source_file(NULL);
-    set_current_source_code(NULL);
-    cleanup_object_types();
-    cleanup_enum_types();
 
     return 0;
 }
@@ -1893,8 +1907,10 @@ int main(int argc, char **argv) {
     if (payload) {
         int result = run_embedded_payload(payload, payload_size, argc, argv);
         free(payload);
-        cleanup_object_types();
-        cleanup_enum_types();
+        if (!interpreter_has_active_tasks()) {
+            cleanup_object_types();
+            cleanup_enum_types();
+        }
         return result;
     }
 
@@ -2135,30 +2151,38 @@ int main(int argc, char **argv) {
 
             int result = execute_source_with_modules(command_to_run, global_env, 0, NULL, ctx);
 
-            env_break_cycles(global_env);
-            env_release(global_env);
             exec_context_free(ctx);
-            set_current_source_file(NULL);
-            set_current_source_code(NULL);
+            if (!interpreter_has_active_tasks()) {
+                env_break_cycles(global_env);
+                env_release(global_env);
+                set_current_source_file(NULL);
+                set_current_source_code(NULL);
+            }
 
             if (result != 0) {
-                ffi_cleanup();
-                cleanup_object_types();
-                cleanup_enum_types();
+                if (!interpreter_has_active_tasks()) {
+                    ffi_cleanup();
+                    cleanup_object_types();
+                    cleanup_enum_types();
+                }
                 return 1;
             }
         } else {
             run_source(command_to_run, 0, NULL, stack_depth, sandbox_flags, sandbox_root);
         }
-        ffi_cleanup();
+        if (!interpreter_has_active_tasks()) {
+            ffi_cleanup();
+        }
 
         if (interactive_mode) {
             run_repl(stack_depth);
         }
 
         // Cleanup type registries before exit
-        cleanup_object_types();
-        cleanup_enum_types();
+        if (!interpreter_has_active_tasks()) {
+            cleanup_object_types();
+            cleanup_enum_types();
+        }
         return 0;
     }
 
@@ -2180,8 +2204,10 @@ int main(int argc, char **argv) {
         }
 
         // Cleanup type registries before exit
-        cleanup_object_types();
-        cleanup_enum_types();
+        if (!interpreter_has_active_tasks()) {
+            cleanup_object_types();
+            cleanup_enum_types();
+        }
         return 0;
     }
 
@@ -2189,7 +2215,9 @@ int main(int argc, char **argv) {
     run_repl(stack_depth);
 
     // Cleanup type registries before exit
-    cleanup_object_types();
-    cleanup_enum_types();
+    if (!interpreter_has_active_tasks()) {
+        cleanup_object_types();
+        cleanup_enum_types();
+    }
     return 0;
 }

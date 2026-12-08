@@ -47,6 +47,12 @@ void env_free(Environment *env);
 void env_retain(Environment *env);
 void env_release(Environment *env);
 void env_break_cycles(Environment *env);  // Break circular references before final release
+// Active worker-task shutdown coordination: wait up to timeout_ms for spawned
+// tasks to finish before tearing down shared AST, environments, and registries.
+// Returns 1 if no worker tasks remain (safe to tear down), 0 if any task is
+// still running (caller must skip freeing shared state to avoid UAF).
+int interpreter_drain_active_tasks(int timeout_ms);
+int interpreter_has_active_tasks(void);
 void env_define(Environment *env, const char *name, Value value, int is_const, ExecutionContext *ctx);
 void env_define_import(Environment *env, const char *alias_name,
                        Environment *source_env, const char *source_name,

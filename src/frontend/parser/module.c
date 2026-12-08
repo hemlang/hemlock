@@ -518,8 +518,10 @@ int execute_file_with_modules(const char *file_path, Environment *global_env, in
     // Execute the main module (and all its dependencies in topological order)
     execute_module(main_module, cache, global_env, ctx);
 
-    // Cleanup
-    module_cache_free(cache);
+    // Cleanup (only if no spawned worker threads are still executing module ASTs)
+    if (interpreter_drain_active_tasks(100)) {
+        module_cache_free(cache);
+    }
 
     // Suppress unused parameter warnings
     (void)argc;
@@ -557,7 +559,9 @@ int execute_source_with_modules(const char *source, Environment *global_env, int
 
     execute_module(main_module, cache, global_env, ctx);
 
-    module_cache_free(cache);
+    if (interpreter_drain_active_tasks(100)) {
+        module_cache_free(cache);
+    }
 
     (void)argc;
     (void)argv;
