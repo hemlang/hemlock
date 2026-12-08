@@ -9,14 +9,16 @@
 #define HEMLOCK_VERSION_H
 
 #define HEMLOCK_VERSION_MAJOR 2
-#define HEMLOCK_VERSION_MINOR 17
-#define HEMLOCK_VERSION_PATCH 1
+#define HEMLOCK_VERSION_MINOR 18
+#define HEMLOCK_VERSION_PATCH 0
 
-#define HEMLOCK_VERSION "2.17.1"
+#define HEMLOCK_VERSION "2.18.0"
 #define HEMLOCK_VERSION_STRING "Hemlock v" HEMLOCK_VERSION
 
 /*
  * Version history:
+ *   2.18.0 - Object entries()/values() parity, chainable array sort()/reverse()/fill(), operand type-error conversion hints, and file-I/O docs (#710); WebSocket thread safety, message reassembly, queued accepts, and concurrent close/recv/send/accept lifetime hardening plus HTTP/streaming lws lifecycle serialization and IPv6/EOF socket parity (#711, #715); compiler/interpreter parity fixes across unboxing, closures, modules, FFI, and I/O (#714); shared-AST IC race, >32-binding double-free, top-level defer UAF, and wide-call stack overflow fixes (#713); hemlockc block-scoped let shadowing fix and interpreter worker-task drain on shutdown (#712).
+ *   2.17.1 - Security and performance hardening: interpreter ASCII string fast paths, O(N) UTF-8 for-in iteration, object hash maintained on bracket assignment, and C hardening for shell quoting, HTTP SSL init race, and allocations.
  *   2.17.0 - Security, memory-safety, parity, thread-safety, and performance hardening release: full --sandbox parity across compiled filesystem, HTTP/WebSocket, DNS, FFI dlopen, signals, dup2, and mmap plus dangling-symlink rejection; array.filter/sort/unshift/insert and ECDSA key memory-safety fixes; core compiler/interpreter parity fixes (for-loop dynamic/float bounds, const type annotations, match field-existence checks, u64 shift inference, define validation/conversion, runtime enum expressions, temp shadowing, 0-arg channel(), 1-arg detach(fn), pointer arithmetic, string replace/repeat, HTTP CRLF/over-read validation); synchronized runtime type/enum/FFI registries, atomic char_length, safe signal release ordering, and defer setjmp volatile marking; O(N^2) eliminations in object hashing, JSON parsing/serialization (including shared DAGs), string length/ASCII indexing, and stdlib encoding.
  *   2.15.0 - Bugfix release: a labeled break/continue inside a finally with its own loop was lost; const parameters are enforced in both backends; digit separators are accepted in leading-dot float literals; throw/catch/defer paths release the exception value; hemlockc keeps differently typed same-named lets apart, treats `let x = null;` as dynamically typed, and shadows builtins with entry-file functions only in the entry file.
  *   2.14.0 - Undefined names are a hard error in every tool: a shared frontend name-resolution pass (src/frontend/resolver/name_resolve.c) walks the entry file and every module it imports, so hemlockc refuses to emit C for an unresolved name, `hemlock check` reports it (pass "names"), and the interpreter fails at startup instead of when control happens to reach the line (--no-name-check opts out). include/builtin_globals.h is now the single source of truth for global names, replacing a drifted second copy. An uncaught exception in a spawned task nobody joins is reported on stderr in both backends rather than discarded with the task. Codegen fixes behind the first compiling builds of two real game servers: anonymous functions in a module's top-level initializer (hml_fn_anon_N undeclared) and `import * as` namespaces used from a module's own top-level code ('ns' undeclared). A source-module `import` below module top level is now a parse error where it used to bind nothing silently. read_line() no longer holds stdin's stdio lock while blocked, which deadlocked exit() and any fatal error on glibc >= 2.39.

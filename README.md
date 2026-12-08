@@ -8,7 +8,7 @@ Hemlock is a systems scripting language that combines the power of C with the er
 
 ## Documentation
 
-The checked-in documentation starts at **[docs/README.md](docs/README.md)**. Standard library module references live in **[stdlib/docs/](stdlib/docs/)**, and the release history is in **[CHANGELOG.md](CHANGELOG.md)**. Hemlock v2.17.0 is the current release.
+The checked-in documentation starts at **[docs/README.md](docs/README.md)**. Standard library module references live in **[stdlib/docs/](stdlib/docs/)**, and the release history is in **[CHANGELOG.md](CHANGELOG.md)**. Hemlock v2.18.0 is the current release.
 
 ## Design Philosophy
 
@@ -199,7 +199,11 @@ See [Bundling & Packaging](docs/advanced/bundling-packaging.md) for details.
 
 ## Project Status
 
-Hemlock v2.15.0 is the current checked-in release. Highlights include:
+Hemlock v2.18.0 is the current checked-in release. Highlights include:
+
+- **v2.18.0 Parity, WebSocket/network hardening, and object/array ergonomics** - `obj.entries()` / `obj.values()` alongside `keys()`, chainable `sort()` / `reverse()` / `fill()`, operand type-error conversion hints, and file-I/O docs; WebSocket send serialization, >4 KB message reassembly, queued accepts, and refcounted/generation-tagged concurrent close safety across both backends plus HTTP/streaming lws lifecycle serialization and IPv6/EOF socket parity; compiler/interpreter parity across unboxing, closures, modules, FFI, and I/O; shared-AST IC race, `>32`-binding double-free, top-level `defer` UAF, block-scoped `let` shadowing, and interpreter shutdown task-drain fixes.
+- **v2.17.1 Security + performance hardening** - interpreter ASCII string fast paths, O(N) UTF-8 for-in iteration, object hash maintained on bracket assignment, and C hardening for shell quoting, HTTP SSL init race, and allocations.
+- **v2.17.0 Sandbox parity + core parity** - `--sandbox` enforced across compiled runtime, core compiler/interpreter parity fixes, and thread-safety hardening.
 
 - **v2.15.0 Bugfix release** - a labeled break/continue inside a finally with its own loop was lost; const parameters are enforced in both backends; digit separators are accepted in leading-dot float literals; throw/catch/defer paths release the exception value; hemlockc keeps differently typed same-named lets apart, treats `let x = null;` as dynamically typed, and shadows builtins with entry-file functions only in the entry file.
 - **v2.14.0 Undefined names are a hard error everywhere** - a shared name-resolution pass over the entry file and every module it imports gates `hemlockc`, backs `hemlock check`, and runs at interpreter startup, so a name that would fail at runtime fails before anything runs (`--no-name-check` opts out). An uncaught exception in a spawned task nobody joins now reaches stderr instead of vanishing with the task, and two codegen bugs around module top-level initializers are fixed.

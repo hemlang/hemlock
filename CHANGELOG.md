@@ -5,6 +5,26 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.0] - 2026-12-08
+
+### Added
+
+- **`obj.entries()` and `obj.values()`** built-in object methods, parity with `keys()` (#710).
+- **Chainable array mutators**: `sort()`, `reverse()`, and `fill()` now return the array in both backends (#710).
+- **Operand type-error hints**: arithmetic/binary operand type errors explain the types involved and hint at explicit conversions (#710).
+- **stdin/stdout and input-file documentation**: new `docs/advanced/file-io.md` patterns and updated array-capacity guidance (#710).
+
+### Fixed
+
+- **WebSocket thread safety, framing, accept queuing, and concurrent lifetime safety** (#711, #715):
+  - Interpreter sends are serialized through the libwebsockets service thread with locked send/receive queues; oversized messages (>4 KB) are reassembled into a single message in both backends; `WebSocketServer.accept()` queues concurrent pending connections instead of dropping them.
+  - Concurrent `close()` vs `recv()`/`send_*()`/`is_closed()`/`accept()`/`server_close()` across spawned tasks is lifetime-safe in both backends (idempotent close + refcounted connection/server handles; generation-tagged handle tables in the compiled runtime; removed the 4,096 lifetime server connection cap).
+  - Serialized all `lws_create_context` / `lws_context_destroy` calls and persistent `ssl_http_context` access across threads; hardened HTTP streaming shutdown with atomic lifecycle flags and `lws_cancel_service()` wakeup before `pthread_join`.
+- **Socket IPv6 parity, EINTR retry, catchable `sendto()`, and `read_all()` EOF** (#715): added `AF_INET6` support to compiled `bind`/`accept`/`sendto`/`recvfrom`, EINTR retry and catchable errors in `sendto()`, and fixed `TcpStream.read_all()` / `UnixStream.read_all()` on immediate EOF returning a 0-length buffer instead of throwing on `buffer(0)`.
+- **Compiler/interpreter parity** (#714): fixed divergences across unboxing, closures, modules/variadic exports, FFI `bool` returns, catchable directory operations, and copy-on-write string synchronization.
+- **Concurrency, memory safety, and defer correctness** (#713): eliminated shared-AST inline-cache data races, `>32`-binding double-free, top-level `defer` use-after-free, and wide-call `padded_args[8]` stack overflow.
+- **Block-scoped `let` shadowing and interpreter task-drain shutdown** (#712): fixed `hemlockc` writes to a block-local `let` erroneously resolving to a later top-level `let` of the same name, and drained active unjoined worker tasks (bounded for detached daemons) before freeing shared AST/environments/registries on interpreter exit.
+
 ## [Unreleased]
 
 ### Added
@@ -13,10 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The interpreter's WebSocket `send()` raced the libwebsockets service thread.** `send_text()`/`send_binary()` called `lws_write()` from the script thread while the connection's service thread was inside `lws_service()`, and `recv()` took messages off a queue the service thread appended to without a lock. Under bursts of traffic frames went out corrupted and the peer dropped the connection (a 3-client relay broke within a second). Sends are now queued and written by the service thread, as compiled programs already did; both queues are locked, and `close()` still delivers what was sent before it.
-- **WebSocket messages over 4 KB arrived in pieces** (both backends). libwebsockets hands a message over in chunks of the 4096-byte rx buffer, and each chunk was queued as its own message, so a 70 KB message reached `recv()` as 18. Chunks are now joined into one message (interpreter: up to 64 MiB; compiled: within its existing 8 MiB receive limit).
-- **`WebSocketServer.accept()` lost connections that arrived together** (both backends). The server kept one pending connection; any other that completed its handshake before `accept()` took it was never returned, so of 8 clients connecting at once only 1 was accepted. Pending connections now wait in a queue.
-- **`hemlockc`: a block's `let` lost to a top-level variable of the same name declared later.** Inside an `if`, `try`, `while` or bare block, assignments, `++`/`--`, `+=` and string appends to the block's own variable went to the top-level one, and the while-loop unboxing shadowed the top-level variable instead of the block's. A `while (i < 3) { i = i + 1; }` over a block-local `i` never ran or never ended once the file also had a top-level `let i` further down. Writes now resolve the way reads already did.
 - **Compiled `kill()` returned `-1` on failure instead of throwing** (#692). When `kill(2)` failed, a `hemlockc`-built binary returned `-1` and carried on while the interpreter threw `kill(<pid>, <sig>) failed: <errno message>`, so a `try { kill(pid, 0) } catch` liveness check reported every pid as alive once compiled. Both backends now throw on failure and return `null` on success, as `stdlib/docs/process.md` documents.
 - **Call-stack frames could point at a freed file name.** A frame records the current source file, which `set_current_source_file()` freed and replaced on every module switch, so a stack preserved for an uncaught exception read freed memory once execution had moved to another module. File names are now interned for the life of the process.
 
