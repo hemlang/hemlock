@@ -46,14 +46,15 @@ typedef struct ws_connection {
     _Atomic int established;
     pthread_t service_thread;
     _Atomic int shutdown;
+    _Atomic int closing;          /* ensures close_once runs at most once */
     int has_own_thread;
     int owns_memory;
     _Atomic int close_requested; /* server side: close() called, lws not told yet */
     int close_timer_set;         /* service thread only: the flush-then-close deadline is armed */
-    /* Server side only. The struct is shared by the lws session (service
-     * thread) and the Hemlock handle accept() returns; each holds one
-     * reference and the last one to let go frees it, so a handle that
-     * outlives the session never touches memory lws has released. */
+    /* Reference count. Client connections start at 1 (the WebSocketHandle);
+     * server connections start at 2 (the lws session + the accept() handle).
+     * Whoever drops the last reference frees the struct, so a handle that
+     * outlives the session or concurrent recv/send calls never UAF. */
     _Atomic int refs;
     int session_gone;             /* lws has destroyed the wsi */
     int pending;                  /* in the server's accept queue */
@@ -103,7 +104,7 @@ static int ws_enqueue(ws_connection_t *conn, const void *data, size_t len, int b
     msg->is_binary = binary;
     size_t msg_bytes = len + sizeof(*msg) + LWS_PRE + 1;
     pthread_mutex_lock(&ws_queue_mutex);
-    if (conn->closed || conn->close_requested ||
+    if (conn->closed || conn->close_requested || !conn->context ||
         conn->send_bytes > HML_WS_MAX_MESSAGE - msg_bytes) {
         pthread_mutex_unlock(&ws_queue_mutex);
         free(msg->data); free(msg);
@@ -113,7 +114,7 @@ static int ws_enqueue(ws_connection_t *conn, const void *data, size_t len, int b
     else conn->send_head = msg;
     conn->send_tail = msg;
     conn->send_bytes += msg_bytes;
-    if (conn->context) lws_cancel_service(conn->context);
+    lws_cancel_service(conn->context);
     pthread_mutex_unlock(&ws_queue_mutex);
     return 0;
 }
@@ -213,8 +214,8 @@ static int ws_receive(ws_connection_t *conn, struct lws *wsi, const void *in, si
     return 0;
 }
 
-static void ws_server_conn_unref(ws_connection_t *conn) {
-    if (atomic_fetch_sub(&conn->refs, 1) != 1) return;
+static void ws_conn_unref(ws_connection_t *conn) {
+    if (!conn || atomic_fetch_sub(&conn->refs, 1) != 1) return;
     ws_free_messages(conn->msg_queue_head);
     ws_free_messages(conn->send_head);
     free(conn->rx_buf);
@@ -228,14 +229,17 @@ typedef struct ws_server {
     int pending_count;
     int port;
     _Atomic int closed;
+    _Atomic int closing;
     pthread_t service_thread;
     _Atomic int shutdown;
     pthread_mutex_t pending_mutex;
 } ws_server_t;
 
-// Forward declarations for internal close functions
+// Forward declarations for internal close/destroy functions
+static void ws_connection_close_once(ws_connection_t *conn);
 static void ws_connection_close(ws_connection_t *conn);
-static void ws_server_close_internal(ws_server_t *server);
+static void ws_server_close_once(ws_server_t *server);
+static void ws_server_destroy(ws_server_t *server);
 
 // ========== WEBSOCKET HANDLE OPERATIONS ==========
 
@@ -243,12 +247,13 @@ static void ws_server_close_internal(ws_server_t *server);
 void websocket_free(WebSocketHandle *ws) {
     if (!ws) return;
 
-    if (!ws->closed && ws->handle) {
+    if (ws->handle) {
         if (ws->is_server) {
-            ws_server_close_internal((ws_server_t *)ws->handle);
+            ws_server_destroy((ws_server_t *)ws->handle);
         } else {
             ws_connection_close((ws_connection_t *)ws->handle);
         }
+        ws->handle = NULL;
     }
 
     if (ws->url) free(ws->url);
@@ -268,7 +273,7 @@ Value get_websocket_property(WebSocketHandle *ws, const char *property, Executio
         return val_i32(ws->port);
     } else if (strcmp(property, "closed") == 0) {
         // Check actual connection state
-        if (ws->closed) return val_bool(1);
+        if (__atomic_load_n(&ws->closed, __ATOMIC_ACQUIRE)) return val_bool(1);
         if (ws->handle) {
             if (ws->is_server) {
                 return val_bool(((ws_server_t *)ws->handle)->closed);
@@ -282,41 +287,38 @@ Value get_websocket_property(WebSocketHandle *ws, const char *property, Executio
     return val_null();
 }
 
-// Internal helper to close a client connection
-static void ws_connection_close(ws_connection_t *conn) {
-    if (!conn) return;
+// Idempotent close of the underlying transport (does not release the caller's
+// reference on `conn`, so concurrent tasks holding the same WebSocketHandle
+// can finish recv()/send()/is_closed() without touching freed memory).
+static void ws_connection_close_once(ws_connection_t *conn) {
+    if (!conn || atomic_exchange(&conn->closing, 1) != 0) return;
 
     /* A server-side connection belongs to the server's lws context, which only
      * its service thread may touch. Ask that thread to close it: the wake-up
      * arrives as LWS_CALLBACK_EVENT_WAIT_CANCELLED, which requests a writeable
      * callback, and that one writes what is still queued and then returns -1,
-     * which sends the close frame. The struct itself is released through its
-     * reference count: lws may already have destroyed the session (peer
-     * disconnected), in which case this drop is the last one and frees it. */
+     * which sends the close frame. */
     if (!conn->has_own_thread) {
         pthread_mutex_lock(&ws_queue_mutex);
-        int live = conn->wsi && !conn->closed;
+        int live = conn->wsi && !conn->closed && conn->context != NULL;
         if (live) conn->close_requested = 1;
         conn->closed = 1;
-        pthread_mutex_unlock(&ws_queue_mutex);
-        if (live && conn->context) {
+        if (live) {
             lws_cancel_service(conn->context);
         }
-        ws_server_conn_unref(conn);
+        pthread_mutex_unlock(&ws_queue_mutex);
         return;
     }
 
     /* What was sent before close() still goes out, as it did when send()
      * wrote directly. */
+    conn->close_requested = 1;
     if (conn->established && !conn->closed && !conn->failed) {
         for (int waited = 0; waited < WS_CLIENT_DRAIN_MS && !conn->closed && !ws_send_empty(conn); waited++) {
-            lws_cancel_service(conn->context);
+            if (conn->context) lws_cancel_service(conn->context);
             usleep(1000);
         }
     }
-
-    conn->closed = 1;
-    conn->shutdown = 1;
 
     // Wake the service thread so it re-checks `shutdown`. Its loop is
     // `while (!shutdown) lws_service(ctx, 50)`, and that timeout argument has
@@ -324,12 +326,21 @@ static void ws_connection_close(ws_connection_t *conn) {
     // blocks until something happens, so setting the flag alone never gets
     // noticed and the join below waits forever. lws_cancel_service() is the
     // documented way to interrupt it from another thread.
-    if (conn->context) {
-        lws_cancel_service(conn->context);
+    pthread_mutex_lock(&ws_queue_mutex);
+    conn->closed = 1;
+    conn->shutdown = 1;
+    struct lws_context *ctx = conn->context;
+    if (ctx) {
+        lws_cancel_service(ctx);
     }
+    pthread_mutex_unlock(&ws_queue_mutex);
     pthread_join(conn->service_thread, NULL);
 
+    // Clear conn->context and detach received queue under ws_queue_mutex
+    // before destroying the lws context so any concurrent send()/recv()
+    // cannot invoke lws_cancel_service() on a destroyed context.
     pthread_mutex_lock(&ws_queue_mutex);
+    conn->context = NULL;
     ws_message_t *received = conn->msg_queue_head;
     conn->msg_queue_head = NULL; /* recv may still look at the queue */
     conn->msg_queue_tail = NULL;
@@ -342,45 +353,49 @@ static void ws_connection_close(ws_connection_t *conn) {
     conn->rx_len = 0;
     conn->rx_cap = 0;
 
-    if (conn->context) {
-        lws_context_destroy_locked(conn->context);
-    }
-
-    if (conn->owns_memory) {
-        free(conn);
+    if (ctx) {
+        lws_context_destroy_locked(ctx);
     }
 }
 
-// Internal helper to close a server
-static void ws_server_close_internal(ws_server_t *server) {
-    if (!server) return;
+// Close the connection and release the handle's reference.
+static void ws_connection_close(ws_connection_t *conn) {
+    if (!conn) return;
+    ws_connection_close_once(conn);
+    ws_conn_unref(conn);
+}
+
+// Idempotent shutdown of a WebSocket server (stops service thread and
+// destroys the lws context, while keeping `server` and `pending_mutex` valid
+// until ws_server_destroy() runs on final WebSocketHandle release).
+static void ws_server_close_once(ws_server_t *server) {
+    if (!server || atomic_exchange(&server->closing, 1) != 0) return;
 
     // Signal shutdown - accept() checks this flag before each iteration
     server->closed = 1;
     server->shutdown = 1;
 
-    // Wait for any in-flight accept() or recv() calls to notice the
-    // shutdown flag and exit.  recv() polls with 10ms sleeps and may
-    // be in the middle of a 100ms timeout, so 200ms gives plenty of
-    // margin.  The Hemlock-level Server.close() should already join
-    // spawned recv tasks before reaching this point, but we keep a
-    // safety sleep to guard against direct __lws_ws_server_close use.
-    usleep(200000);
-
     // Wake the service thread so it re-checks `shutdown` -- see the note in
-    // ws_connection_close. Without this the join below never returns and the
-    // whole process hangs after its last statement, which is what made a
+    // ws_connection_close_once. Without this the join below never returns and
+    // the whole process hangs after its last statement, which is what made a
     // program that spawn()s a task holding a server fail to exit.
-    if (server->context) {
-        lws_cancel_service(server->context);
+    struct lws_context *ctx = server->context;
+    if (ctx) {
+        lws_cancel_service(ctx);
     }
 
     pthread_join(server->service_thread, NULL);
     // Destroying the context closes every live session, and those close
     // callbacks take pending_mutex, so the mutex outlives the context.
-    if (server->context) {
-        lws_context_destroy_locked(server->context);
+    if (ctx) {
+        server->context = NULL;
+        lws_context_destroy_locked(ctx);
     }
+}
+
+static void ws_server_destroy(ws_server_t *server) {
+    if (!server) return;
+    ws_server_close_once(server);
     pthread_mutex_destroy(&server->pending_mutex);
     free(server);
 }
@@ -532,6 +547,7 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
                 pthread_mutex_lock(&ws_queue_mutex);
                 conn->closed = 1;
                 conn->wsi = NULL;
+                conn->context = NULL;
                 pthread_mutex_unlock(&ws_queue_mutex);
                 ws_send_clear(conn);
                 free(conn->rx_buf);
@@ -556,8 +572,8 @@ static int ws_server_callback(struct lws *wsi, enum lws_callback_reasons reason,
                     }
                     pthread_mutex_unlock(&server->pending_mutex);
                 }
-                if (was_pending) ws_server_conn_unref(conn);  /* the accept() reference nobody took */
-                ws_server_conn_unref(conn);                   /* the session's reference */
+                if (was_pending) ws_conn_unref(conn);  /* the accept() reference nobody took */
+                ws_conn_unref(conn);                   /* the session's reference */
             }
             break;
 
@@ -682,6 +698,7 @@ Value builtin_lws_ws_connect(Value *args, int num_args, ExecutionContext *ctx) {
         return val_null();
     }
     conn->owns_memory = 1;
+    atomic_store(&conn->refs, 1);
 
     struct lws_context_creation_info info;
     memset(&info, 0, sizeof(info));
@@ -812,7 +829,7 @@ Value builtin_lws_ws_send_text(Value *args, int num_args, ExecutionContext *ctx)
     ws_connection_t *conn = NULL;
     if (args[0].type == VAL_WEBSOCKET) {
         WebSocketHandle *ws = args[0].as.as_websocket;
-        if (!ws || ws->closed) return val_i32(-1);
+        if (!ws || __atomic_load_n(&ws->closed, __ATOMIC_ACQUIRE)) return val_i32(-1);
         conn = (ws_connection_t *)ws->handle;
     } else if (args[0].type == VAL_PTR) {
         conn = (ws_connection_t *)args[0].as.as_ptr;
@@ -848,7 +865,7 @@ Value builtin_lws_ws_send_binary(Value *args, int num_args, ExecutionContext *ct
     ws_connection_t *conn = NULL;
     if (args[0].type == VAL_WEBSOCKET) {
         WebSocketHandle *ws = args[0].as.as_websocket;
-        if (!ws || ws->closed) return val_i32(-1);
+        if (!ws || __atomic_load_n(&ws->closed, __ATOMIC_ACQUIRE)) return val_i32(-1);
         conn = (ws_connection_t *)ws->handle;
     } else if (args[0].type == VAL_PTR) {
         conn = (ws_connection_t *)args[0].as.as_ptr;
@@ -877,7 +894,7 @@ Value builtin_lws_ws_recv(Value *args, int num_args, ExecutionContext *ctx) {
     ws_connection_t *conn = NULL;
     if (args[0].type == VAL_WEBSOCKET) {
         WebSocketHandle *ws = args[0].as.as_websocket;
-        if (!ws || ws->closed) return val_null();
+        if (!ws || __atomic_load_n(&ws->closed, __ATOMIC_ACQUIRE)) return val_null();
         conn = (ws_connection_t *)ws->handle;
     } else if (args[0].type == VAL_PTR) {
         conn = (ws_connection_t *)args[0].as.as_ptr;
@@ -1036,9 +1053,9 @@ Value builtin_lws_ws_close(Value *args, int num_args, ExecutionContext *ctx) {
 
     if (args[0].type == VAL_WEBSOCKET) {
         WebSocketHandle *ws = args[0].as.as_websocket;
-        if (ws && !ws->closed && ws->handle) {
-            ws_connection_close((ws_connection_t *)ws->handle);
-            ws->closed = 1;
+        if (ws && ws->handle) {
+            __atomic_store_n(&ws->closed, 1, __ATOMIC_RELEASE);
+            ws_connection_close_once((ws_connection_t *)ws->handle);
         }
     } else if (args[0].type == VAL_PTR) {
         ws_connection_t *conn = (ws_connection_t *)args[0].as.as_ptr;
@@ -1061,7 +1078,7 @@ Value builtin_lws_ws_is_closed(Value *args, int num_args, ExecutionContext *ctx)
     if (args[0].type == VAL_WEBSOCKET) {
         WebSocketHandle *ws = args[0].as.as_websocket;
         if (!ws) return val_i32(1);
-        if (ws->closed) return val_i32(1);
+        if (__atomic_load_n(&ws->closed, __ATOMIC_ACQUIRE)) return val_i32(1);
         ws_connection_t *conn = (ws_connection_t *)ws->handle;
         return val_i32(conn ? conn->closed : 1);
     } else if (args[0].type == VAL_PTR) {
@@ -1147,7 +1164,7 @@ Value builtin_lws_ws_server_create(Value *args, int num_args, ExecutionContext *
     // Create WebSocketHandle wrapper for server
     WebSocketHandle *ws = calloc(1, sizeof(WebSocketHandle));
     if (!ws) {
-        ws_server_close_internal(server);
+        ws_server_destroy(server);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("Failed to allocate WebSocket server handle");
         return val_null();
@@ -1156,7 +1173,7 @@ Value builtin_lws_ws_server_create(Value *args, int num_args, ExecutionContext *
     ws->url = NULL;
     ws->host = strdup(host);
     if (!ws->host) {
-        ws_server_close_internal(server);
+        ws_server_destroy(server);
         free(ws);
         ctx->exception_state.is_throwing = 1;
         ctx->exception_state.exception_value = val_string("Failed to allocate WebSocket host string");
@@ -1183,7 +1200,7 @@ Value builtin_lws_ws_server_accept(Value *args, int num_args, ExecutionContext *
 
     if (args[0].type == VAL_WEBSOCKET) {
         server_ws = args[0].as.as_websocket;
-        if (!server_ws || server_ws->closed || !server_ws->is_server) {
+        if (!server_ws || __atomic_load_n(&server_ws->closed, __ATOMIC_ACQUIRE) || !server_ws->is_server) {
             return val_null();
         }
         server = (ws_server_t *)server_ws->handle;
@@ -1266,15 +1283,14 @@ Value builtin_lws_ws_server_close(Value *args, int num_args, ExecutionContext *c
 
     if (args[0].type == VAL_WEBSOCKET) {
         WebSocketHandle *ws = args[0].as.as_websocket;
-        if (ws && !ws->closed && ws->handle && ws->is_server) {
-            ws_server_close_internal((ws_server_t *)ws->handle);
-            ws->closed = 1;
-            ws->handle = NULL;  // Server memory is freed by ws_server_close_internal
+        if (ws && ws->handle && ws->is_server) {
+            __atomic_store_n(&ws->closed, 1, __ATOMIC_RELEASE);
+            ws_server_close_once((ws_server_t *)ws->handle);
         }
     } else if (args[0].type == VAL_PTR) {
         ws_server_t *server = (ws_server_t *)args[0].as.as_ptr;
         if (server) {
-            ws_server_close_internal(server);
+            ws_server_destroy(server);
         }
     }
 

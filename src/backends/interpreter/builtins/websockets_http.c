@@ -389,11 +389,15 @@ static const struct lws_protocols shared_http_protocols[] = {
 // Persistent SSL context — kept alive to avoid OPENSSL_cleanup() on lws 4.5+.
 // lws_context_destroy() calls OPENSSL_cleanup() which permanently breaks SSL
 // for the entire process, so HTTPS requests reuse this single context.
+// Because a libwebsockets context is not thread-safe, ssl_http_mutex serializes
+// both lazy initialization and concurrent HTTPS service calls.
 // Plain HTTP requests use disposable contexts (no SSL init = safe to destroy).
 static struct lws_context *ssl_http_context = NULL;
+static pthread_mutex_t ssl_http_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static struct lws_context* get_http_context(int needs_ssl) {
     if (needs_ssl) {
+        pthread_mutex_lock(&ssl_http_mutex);
         if (!ssl_http_context) {
             struct lws_context_creation_info info;
             memset(&info, 0, sizeof(info));
@@ -401,7 +405,11 @@ static struct lws_context* get_http_context(int needs_ssl) {
             info.port = CONTEXT_PORT_NO_LISTEN;
             info.max_http_header_data = 16384;
             info.protocols = shared_http_protocols;
-            ssl_http_context = (lws_configure_macos_ca_file(), lws_create_context(&info));
+            ssl_http_context = lws_create_context_locked(&info);
+        }
+        if (!ssl_http_context) {
+            pthread_mutex_unlock(&ssl_http_mutex);
+            return NULL;
         }
         return ssl_http_context;
     }
@@ -412,7 +420,15 @@ static struct lws_context* get_http_context(int needs_ssl) {
     info.port = CONTEXT_PORT_NO_LISTEN;
     info.max_http_header_data = 16384;
     info.protocols = shared_http_protocols;
-    return (lws_configure_macos_ca_file(), lws_create_context(&info));
+    return lws_create_context_locked(&info);
+}
+
+static void release_http_context(struct lws_context *context, int needs_ssl) {
+    if (needs_ssl) {
+        pthread_mutex_unlock(&ssl_http_mutex);
+    } else if (context) {
+        lws_context_destroy_locked(context);
+    }
 }
 
 // Helper: validate a custom header. CR/LF anywhere except a single trailing
@@ -595,7 +611,7 @@ Value builtin_lws_http_get(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_custom_headers(resp);
         free(resp);
@@ -622,7 +638,7 @@ Value builtin_lws_http_get(Value *args, int num_args, ExecutionContext *ctx) {
         lws_set_wsi_user(wsi, NULL);
     }
 
-    if (!ssl) lws_context_destroy(context);
+    release_http_context(context, ssl);
 
     if (resp->failed || !resp->complete) {
         if (resp->body) free(resp->body);
@@ -734,7 +750,7 @@ Value builtin_lws_http_post(Value *args, int num_args, ExecutionContext *ctx) {
 
     // Attach the outgoing request body so the callback can send it.
     if (attach_request_body(resp, post_body, content_type) < 0) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_custom_headers(resp);
         free(resp);
@@ -744,7 +760,7 @@ Value builtin_lws_http_post(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_request_body(resp);
         free_custom_headers(resp);
@@ -772,7 +788,7 @@ Value builtin_lws_http_post(Value *args, int num_args, ExecutionContext *ctx) {
         lws_set_wsi_user(wsi, NULL);
     }
 
-    if (!ssl) lws_context_destroy(context);
+    release_http_context(context, ssl);
 
     // Request body is no longer needed once the call completes.
     free_request_body(resp);
@@ -889,7 +905,7 @@ Value builtin_lws_http_request(Value *args, int num_args, ExecutionContext *ctx)
 
     // Attach the outgoing request body so the callback can send it.
     if (attach_request_body(resp, body, content_type) < 0) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_custom_headers(resp);
         free(resp);
@@ -899,7 +915,7 @@ Value builtin_lws_http_request(Value *args, int num_args, ExecutionContext *ctx)
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_request_body(resp);
         free_custom_headers(resp);
@@ -927,7 +943,7 @@ Value builtin_lws_http_request(Value *args, int num_args, ExecutionContext *ctx)
         lws_set_wsi_user(wsi, NULL);
     }
 
-    if (!ssl) lws_context_destroy(context);
+    release_http_context(context, ssl);
 
     // Request body is no longer needed once the call completes.
     free_request_body(resp);
@@ -1050,7 +1066,7 @@ Value builtin_lws_http_get_timeout(Value *args, int num_args, ExecutionContext *
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_custom_headers(resp);
         free(resp);
@@ -1077,7 +1093,7 @@ Value builtin_lws_http_get_timeout(Value *args, int num_args, ExecutionContext *
         lws_set_wsi_user(wsi, NULL);
     }
 
-    if (!ssl) lws_context_destroy(context);
+    release_http_context(context, ssl);
 
     if (resp->failed || !resp->complete) {
         if (resp->body) free(resp->body);
@@ -1201,7 +1217,7 @@ Value builtin_lws_http_post_timeout(Value *args, int num_args, ExecutionContext 
 
     // Attach the outgoing request body so the callback can send it.
     if (attach_request_body(resp, post_body, content_type) < 0) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_custom_headers(resp);
         free(resp);
@@ -1211,7 +1227,7 @@ Value builtin_lws_http_post_timeout(Value *args, int num_args, ExecutionContext 
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_request_body(resp);
         free_custom_headers(resp);
@@ -1239,7 +1255,7 @@ Value builtin_lws_http_post_timeout(Value *args, int num_args, ExecutionContext 
         lws_set_wsi_user(wsi, NULL);
     }
 
-    if (!ssl) lws_context_destroy(context);
+    release_http_context(context, ssl);
 
     // Request body is no longer needed once the call completes.
     free_request_body(resp);
@@ -1368,7 +1384,7 @@ Value builtin_lws_http_request_timeout(Value *args, int num_args, ExecutionConte
 
     // Attach the outgoing request body so the callback can send it.
     if (attach_request_body(resp, post_body, content_type) < 0) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_custom_headers(resp);
         free(resp);
@@ -1378,7 +1394,7 @@ Value builtin_lws_http_request_timeout(Value *args, int num_args, ExecutionConte
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        if (!ssl) lws_context_destroy(context);
+        release_http_context(context, ssl);
         free(resp->body);
         free_request_body(resp);
         free_custom_headers(resp);
@@ -1406,7 +1422,7 @@ Value builtin_lws_http_request_timeout(Value *args, int num_args, ExecutionConte
         lws_set_wsi_user(wsi, NULL);
     }
 
-    if (!ssl) lws_context_destroy(context);
+    release_http_context(context, ssl);
 
     // Request body is no longer needed once the call completes.
     free_request_body(resp);

@@ -27,13 +27,13 @@ typedef struct http_stream_chunk {
 typedef struct {
     struct lws_context *context;
     struct lws *wsi;
-    int status_code;
+    _Atomic int status_code;
     char *headers;
-    int established;     // Headers received
-    int complete;        // Response fully received
-    int failed;
+    _Atomic int established;     // Headers received
+    _Atomic int complete;        // Response fully received
+    _Atomic int failed;
     pthread_t service_thread;
-    volatile int shutdown;
+    _Atomic int shutdown;
     // Thread-safe chunk queue
     http_stream_chunk_t *chunk_head;
     http_stream_chunk_t *chunk_tail;
@@ -322,7 +322,7 @@ Value builtin_lws_http_stream_start(Value *args, int num_args, ExecutionContext 
     };
     info.protocols = stream_protocols;
 
-    stream->context = (lws_configure_macos_ca_file(), lws_create_context(&info));
+    stream->context = lws_create_context_locked(&info);
     if (!stream->context) {
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
@@ -353,7 +353,7 @@ Value builtin_lws_http_stream_start(Value *args, int num_args, ExecutionContext 
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(stream->context);
+        lws_context_destroy_locked(stream->context);
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
         pthread_mutex_destroy(&stream->chunk_mutex);
@@ -372,7 +372,7 @@ Value builtin_lws_http_stream_start(Value *args, int num_args, ExecutionContext 
     }
 
     if (stream->failed || (!stream->established && wait_iters <= 0)) {
-        lws_context_destroy(stream->context);
+        lws_context_destroy_locked(stream->context);
         if (stream->headers) free(stream->headers);
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
@@ -392,7 +392,7 @@ Value builtin_lws_http_stream_start(Value *args, int num_args, ExecutionContext 
     int stream_rc = pthread_create(&stream->service_thread, &stream_attr, http_stream_service_thread, stream);
     pthread_attr_destroy(&stream_attr);
     if (stream_rc != 0) {
-        lws_context_destroy(stream->context);
+        lws_context_destroy_locked(stream->context);
         if (stream->headers) free(stream->headers);
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
@@ -542,7 +542,13 @@ Value builtin_lws_http_stream_close(Value *args, int num_args, ExecutionContext 
     if (!stream) return val_null();
 
     stream->shutdown = 1;
+    pthread_mutex_lock(&stream->chunk_mutex);
     stream->complete = 1;
+    pthread_cond_broadcast(&stream->chunk_cond);
+    pthread_mutex_unlock(&stream->chunk_mutex);
+    if (stream->context) {
+        lws_cancel_service(stream->context);
+    }
     pthread_join(stream->service_thread, NULL);
 
     // Drain remaining chunks
@@ -559,7 +565,7 @@ Value builtin_lws_http_stream_close(Value *args, int num_args, ExecutionContext 
     pthread_mutex_destroy(&stream->chunk_mutex);
     pthread_cond_destroy(&stream->chunk_cond);
 
-    if (stream->context) lws_context_destroy(stream->context);
+    if (stream->context) lws_context_destroy_locked(stream->context);
     if (stream->headers) free(stream->headers);
     if (stream->post_body) free(stream->post_body);
     if (stream->content_type) free(stream->content_type);

@@ -1,0 +1,73 @@
+// Regression test for TcpStream.read_all() immediate EOF, catchable sendto()
+// errors, and compiled IPv6 bind/accept/sendto/recvfrom parity.
+import { TcpListener, TcpStream, AF_INET, AF_INET6, SOCK_STREAM, SOCK_DGRAM, socket_create } from "@stdlib/net";
+import { get_pid } from "@stdlib/env";
+
+let base_port = 24000 + (get_pid() % 12000);
+
+// 1. TcpStream.read_all() on immediate EOF (0 bytes) and non-empty payload
+async fn tcp_eof_server(listener) {
+    let c1 = listener.accept();
+    c1.close();
+
+    let c2 = listener.accept();
+    c2.write("hello-eof");
+    c2.close();
+    return 2;
+}
+
+let listener = TcpListener("127.0.0.1", base_port);
+let srv_task = spawn(tcp_eof_server, listener);
+
+let s1 = TcpStream("127.0.0.1", base_port);
+let empty = s1.read_all();
+print("eof_len: " + empty.length);
+s1.close();
+
+let s2 = TcpStream("127.0.0.1", base_port);
+let body = s2.read_all();
+print("body_len: " + body.length);
+s2.close();
+
+join(srv_task);
+listener.close();
+
+// 2. Catchable sendto() error (invalid address should throw, not abort)
+let bad_udp = socket_create(AF_INET, SOCK_DGRAM, 0);
+let caught = false;
+try {
+    bad_udp.sendto("not-an-ip-address", 9999, "x");
+} catch (e) {
+    caught = true;
+}
+bad_udp.close();
+print("sendto_caught: " + caught);
+
+// 3. IPv6 TCP bind/accept and UDP sendto/recvfrom parity
+let v6_tcp = socket_create(AF_INET6, SOCK_STREAM, 0);
+v6_tcp.bind("::1", base_port + 1);
+v6_tcp.listen(5);
+
+async fn v6_acceptor(sock) {
+    let conn = sock.accept();
+    let addr = conn.address;
+    conn.close();
+    return addr;
+}
+
+let v6_task = spawn(v6_acceptor, v6_tcp);
+let v6_cli = socket_create(AF_INET6, SOCK_STREAM, 0);
+v6_cli.connect("::1", base_port + 1);
+v6_cli.close();
+let peer = join(v6_task);
+v6_tcp.close();
+print("v6_tcp_peer: " + peer);
+
+let v6_udp_srv = socket_create(AF_INET6, SOCK_DGRAM, 0);
+v6_udp_srv.bind("::1", base_port + 2);
+let v6_udp_cli = socket_create(AF_INET6, SOCK_DGRAM, 0);
+v6_udp_cli.sendto("::1", base_port + 2, "ipv6-ok");
+let pkt = v6_udp_srv.recvfrom(64);
+print("v6_udp: " + pkt.data.length + " " + pkt.address);
+v6_udp_srv.close();
+v6_udp_cli.close();

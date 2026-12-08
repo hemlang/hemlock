@@ -1,0 +1,115 @@
+// Stress test for WebSocket concurrent close/recv/send/accept lifetime safety.
+// Guards against UAF and double-free when:
+// 1. One task closes a client or server-side WebSocket while another task is
+//    blocked in recv(), sending, or also calling close().
+// 2. Sequential connections churn through a server (exercising refcount teardown).
+// 3. server.close() runs while accept() is polling and an unaccepted connection
+//    is sitting in the pending queue.
+import { WebSocket, WebSocketServer } from "@stdlib/websocket";
+import { sleep } from "@stdlib/time";
+import { get_pid } from "@stdlib/env";
+
+let PORT = 26000 + (get_pid() % 10000);
+let url = "ws://127.0.0.1:" + PORT;
+
+async fn recv_until_closed(ws) {
+    let count = 0;
+    while (count < 5) {
+        let m = ws.recv(2000);
+        if (m == null) { break; }
+        count = count + 1;
+    }
+    // Exercise post-close calls on this task's copy of the wrapper object
+    try { ws.send_text("after-close"); } catch (e) { }
+    ws.close();
+    return count;
+}
+
+async fn spam_until_closed(ws) {
+    let i = 0;
+    while (i < 50) {
+        let ok = false;
+        try {
+            ok = ws.send_text("msg-" + i);
+        } catch (e) {
+            break;
+        }
+        if (!ok) { break; }
+        sleep(0.002);
+        i = i + 1;
+    }
+    ws.close();
+    return i;
+}
+
+async fn accept_until_closed(srv) {
+    try {
+        let c = srv.accept(2000);
+        if (c != null) { c.close(); }
+    } catch (e) { }
+    return true;
+}
+
+let server = WebSocketServer("127.0.0.1", PORT);
+
+// Phase 1: concurrent client close while tasks recv and send on copies of client ws
+let round = 0;
+while (round < 8) {
+    let client = WebSocket(url);
+    let srv_conn = server.accept(2000);
+    assert(srv_conn != null, "phase 1 accept failed");
+
+    let t_recv = spawn(recv_until_closed, client);
+    let t_send = spawn(spam_until_closed, client);
+    sleep(0.02);
+    client.close();
+    client.close(); // double close must be a no-op
+    join(t_recv);
+    join(t_send);
+    srv_conn.close();
+    round = round + 1;
+}
+
+// Phase 2: concurrent server-side conn close while tasks recv and send on copies
+round = 0;
+while (round < 8) {
+    let client = WebSocket(url);
+    let srv_conn = server.accept(2000);
+    assert(srv_conn != null, "phase 2 accept failed");
+
+    let t_recv = spawn(recv_until_closed, srv_conn);
+    let t_send = spawn(spam_until_closed, srv_conn);
+    sleep(0.02);
+    srv_conn.close();
+    srv_conn.close(); // double close must be a no-op
+    join(t_recv);
+    join(t_send);
+    client.close();
+    round = round + 1;
+}
+
+// Phase 3: rapid sequential connect/echo/close churn
+let churn = 0;
+while (churn < 40) {
+    let client = WebSocket(url);
+    let srv_conn = server.accept(2000);
+    assert(srv_conn != null, "phase 3 accept failed");
+    client.send_text("ping-" + churn);
+    let m = srv_conn.recv(2000);
+    assert(m != null && m.data == "ping-" + churn, "phase 3 payload mismatch");
+    client.close();
+    srv_conn.close();
+    churn = churn + 1;
+}
+
+// Phase 4: server.close() while accept() is polling and an unaccepted peer connects
+let unaccepted = WebSocket(url);
+sleep(0.03);
+let t_acc = spawn(accept_until_closed, server);
+sleep(0.02);
+server.close();
+server.close(); // double server close must be a no-op
+join(t_acc);
+unaccepted.close();
+
+print("ws_concurrent_close: ok rounds=16 churn=40");
