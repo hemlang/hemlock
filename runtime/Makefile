@@ -1,7 +1,19 @@
 # Hemlock Runtime Library Makefile
 
 CC = gcc
-LDFLAGS = -lm -lpthread -lffi
+
+# Optional-dependency switches (POSIX builds; see the top-level Makefile,
+# which passes them through to this sub-make):
+#   HEMLOCK_NO_FFI=1      build without libffi (no ffi.h, no -lffi)
+#   HEMLOCK_NO_OPENSSL=1  build without OpenSSL (hash/ECDSA builtins throw;
+#                         set automatically on macOS when it is not found)
+#   HEMLOCK_PREFIX=/path  macOS: dependency prefix checked before Homebrew
+ifeq ($(HEMLOCK_NO_FFI),1)
+    POSIX_FFI_LIB =
+else
+    POSIX_FFI_LIB = -lffi
+endif
+LDFLAGS = -lm -lpthread $(POSIX_FFI_LIB)
 
 # Windows (MinGW-w64) detection — mirrors the top-level Makefile
 ifneq (,$(findstring mingw,$(CC))$(findstring MINGW,$(shell uname))$(findstring MSYS,$(shell uname)))
@@ -42,25 +54,38 @@ ifeq ($(HEMLOCK_WINDOWS),1)
     LDFLAGS = -lm -lpthread $(WIN_FFI_LIB) -lws2_32 -lbcrypt
 else ifeq ($(shell uname),Darwin)
     CFLAGS = -Wall -Wextra -std=c11 -fwrapv -O3 -g -MMD -MP -fPIC -Iinclude -I../src/shared -I../include -D_DARWIN_C_SOURCE
-    # Detect libffi (Homebrew on macOS puts it in non-standard locations)
-    BREW_LIBFFI := $(shell brew --prefix libffi 2>/dev/null)
-    ifneq ($(BREW_LIBFFI),)
-        CFLAGS += -I$(BREW_LIBFFI)/include
-        LDFLAGS += -L$(BREW_LIBFFI)/lib
+    # Detect libffi/OpenSSL (Homebrew on macOS puts them in non-standard
+    # locations). Mirrors the top-level Makefile: a prefix is only used when
+    # its header exists -- `brew --prefix <formula>` prints the expected keg
+    # path even for formulas that are not installed. HEMLOCK_PREFIX is tried
+    # first, then the Homebrew keg (openssl falls back to openssl@3).
+    BREW_ROOT := $(or $(HOMEBREW_PREFIX),$(shell brew --prefix 2>/dev/null))
+    hml_find_prefix = $(firstword $(foreach p,$(HEMLOCK_PREFIX) $(addprefix $(BREW_ROOT)/opt/,$(2)),$(if $(wildcard $(p)/include/$(1)),$(p))))
+    ifneq ($(HEMLOCK_NO_FFI),1)
+        BREW_LIBFFI := $(call hml_find_prefix,ffi.h,libffi)
+        ifneq ($(BREW_LIBFFI),)
+            CFLAGS += -I$(BREW_LIBFFI)/include
+            LDFLAGS += -L$(BREW_LIBFFI)/lib
+        endif
     endif
-    # Detect OpenSSL
-    BREW_OPENSSL := $(shell brew --prefix openssl 2>/dev/null)
-    ifneq ($(BREW_OPENSSL),)
-        CFLAGS += -I$(BREW_OPENSSL)/include
-        LDFLAGS += -L$(BREW_OPENSSL)/lib
+    ifneq ($(HEMLOCK_NO_OPENSSL),1)
+        BREW_OPENSSL := $(call hml_find_prefix,openssl/sha.h,openssl openssl@3)
+        ifneq ($(BREW_OPENSSL),)
+            CFLAGS += -I$(BREW_OPENSSL)/include
+            LDFLAGS += -L$(BREW_OPENSSL)/lib
+        else
+            HEMLOCK_NO_OPENSSL := 1
+        endif
     endif
 else
     CFLAGS = -Wall -Wextra -std=c11 -fwrapv -O3 -g -MMD -MP -fPIC -Iinclude -I../src/shared -I../include -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
-    LIBFFI_CFLAGS := $(shell pkg-config --cflags libffi 2>/dev/null)
-    LIBFFI_LIBS := $(shell pkg-config --libs libffi 2>/dev/null)
-    ifneq ($(LIBFFI_CFLAGS),)
-        CFLAGS += $(LIBFFI_CFLAGS)
-        LDFLAGS += $(LIBFFI_LIBS)
+    ifneq ($(HEMLOCK_NO_FFI),1)
+        LIBFFI_CFLAGS := $(shell pkg-config --cflags libffi 2>/dev/null)
+        LIBFFI_LIBS := $(shell pkg-config --libs libffi 2>/dev/null)
+        ifneq ($(LIBFFI_CFLAGS),)
+            CFLAGS += $(LIBFFI_CFLAGS)
+            LDFLAGS += $(LIBFFI_LIBS)
+        endif
     endif
 endif
 
@@ -68,7 +93,14 @@ endif
 # On macOS, -L path is set above; on Linux, system paths suffice
 # (not on Windows, where hashes use CNG/bcrypt and ECDSA is stubbed)
 ifneq ($(HEMLOCK_WINDOWS),1)
+ifeq ($(HEMLOCK_NO_FFI),1)
+CFLAGS += -DHEMLOCK_NO_FFI
+endif
+ifeq ($(HEMLOCK_NO_OPENSSL),1)
+CFLAGS += -DHEMLOCK_NO_OPENSSL
+else
 LDFLAGS += -lssl -lcrypto
+endif
 endif
 
 # Check if zlib is available (both header AND library must exist).
@@ -112,15 +144,17 @@ else
     # step then failed with "Undefined symbols: _hml_lws_http_*"
     # because the builtin wrappers reference real impls that weren't
     # compiled in.
-    LWS_HEADER_CHECK := $(shell test -f /usr/include/libwebsockets.h \
+    # HEMLOCK_PREFIX (if set) is checked first.
+    LWS_PREFIX_PFX := $(if $(HEMLOCK_PREFIX),$(if $(wildcard $(HEMLOCK_PREFIX)/include/libwebsockets.h),$(HEMLOCK_PREFIX)))
+    LWS_HEADER_CHECK := $(if $(LWS_PREFIX_PFX),yes,$(shell test -f /usr/include/libwebsockets.h \
                               -o -f /opt/homebrew/include/libwebsockets.h \
                               -o -f /usr/local/include/libwebsockets.h \
-                              && echo yes)
+                              && echo yes))
     ifeq ($(LWS_HEADER_CHECK),yes)
         CFLAGS += -DHML_HAVE_LIBWEBSOCKETS
         # If the header lives under a brew prefix, add its include + lib
         # paths so the linker can actually find -lwebsockets.
-        LWS_BREW_PFX := $(shell test -f /opt/homebrew/include/libwebsockets.h && echo /opt/homebrew)
+        LWS_BREW_PFX := $(or $(LWS_PREFIX_PFX),$(shell test -f /opt/homebrew/include/libwebsockets.h && echo /opt/homebrew))
         ifneq ($(LWS_BREW_PFX),)
             CFLAGS += -I$(LWS_BREW_PFX)/include
             LDFLAGS += -L$(LWS_BREW_PFX)/lib

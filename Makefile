@@ -89,28 +89,45 @@ ifeq ($(HEMLOCK_WINDOWS),1)
         HAS_LIBWEBSOCKETS := 0
     endif
 else ifeq ($(shell uname),Darwin)
-    # On macOS, prefer Homebrew's libffi (system pkg-config points to SDK without headers)
-    BREW_LIBFFI := $(shell brew --prefix libffi 2>/dev/null)
-    ifneq ($(BREW_LIBFFI),)
-        CFLAGS += -I$(BREW_LIBFFI)/include
-        LDFLAGS_LIBFFI = -L$(BREW_LIBFFI)/lib
-    endif
+    # On macOS, prefer Homebrew's libffi (system pkg-config points to SDK without headers).
+    # A dependency prefix is only used when its header actually exists:
+    # `brew --prefix <formula>` prints the expected keg path even when the
+    # formula is not installed, so testing the string added -I/-L flags for
+    # missing kegs and the build died on 'ffi.h' / 'openssl/sha.h' not found.
+    # Candidates, first match wins: $(HEMLOCK_PREFIX), then the Homebrew keg
+    # (openssl falls back to openssl@3 when `openssl` is not linked).
+    BREW_ROOT := $(or $(HOMEBREW_PREFIX),$(shell brew --prefix 2>/dev/null))
+    hml_find_prefix = $(firstword $(foreach p,$(HEMLOCK_PREFIX) $(addprefix $(BREW_ROOT)/opt/,$(2)),$(if $(wildcard $(p)/include/$(1)),$(p))))
 
-    # On macOS, also need Homebrew's OpenSSL
-    BREW_OPENSSL := $(shell brew --prefix openssl 2>/dev/null)
-    ifneq ($(BREW_OPENSSL),)
-        CFLAGS += -I$(BREW_OPENSSL)/include
-        LDFLAGS_OPENSSL = -L$(BREW_OPENSSL)/lib
-    endif
-
-    # On macOS, check for Homebrew's libwebsockets
-    BREW_LIBWEBSOCKETS := $(shell brew --prefix libwebsockets 2>/dev/null)
-    ifneq ($(BREW_LIBWEBSOCKETS),)
-        HAS_LIBWEBSOCKETS := $(shell test -f $(BREW_LIBWEBSOCKETS)/lib/libwebsockets.dylib && echo 1 || echo 0)
-        ifeq ($(HAS_LIBWEBSOCKETS),1)
-            CFLAGS += -I$(BREW_LIBWEBSOCKETS)/include
-            LDFLAGS_LIBWEBSOCKETS = -L$(BREW_LIBWEBSOCKETS)/lib
+    ifneq ($(HEMLOCK_NO_FFI),1)
+        BREW_LIBFFI := $(call hml_find_prefix,ffi.h,libffi)
+        ifneq ($(BREW_LIBFFI),)
+            CFLAGS += -I$(BREW_LIBFFI)/include
+            LDFLAGS_LIBFFI = -L$(BREW_LIBFFI)/lib
+        else
+            $(warning libffi not found (no ffi.h under HEMLOCK_PREFIX or Homebrew). Install it (brew install libffi), point HEMLOCK_PREFIX at its prefix, or build without FFI: make HEMLOCK_NO_FFI=1)
         endif
+    endif
+
+    # On macOS, also need Homebrew's OpenSSL; without it the hash/ECDSA
+    # builtins are compiled as stubs that throw (HEMLOCK_NO_OPENSSL)
+    ifneq ($(HEMLOCK_NO_OPENSSL),1)
+        BREW_OPENSSL := $(call hml_find_prefix,openssl/sha.h,openssl openssl@3)
+        ifneq ($(BREW_OPENSSL),)
+            CFLAGS += -I$(BREW_OPENSSL)/include
+            LDFLAGS_OPENSSL = -L$(BREW_OPENSSL)/lib
+        else
+            $(warning OpenSSL not found (no openssl/sha.h under HEMLOCK_PREFIX or Homebrew); building with HEMLOCK_NO_OPENSSL (hash/ECDSA builtins will throw). Install it with: brew install openssl@3)
+            HEMLOCK_NO_OPENSSL := 1
+        endif
+    endif
+
+    # On macOS, check for Homebrew's libwebsockets (header and dylib)
+    BREW_LIBWEBSOCKETS := $(call hml_find_prefix,libwebsockets.h,libwebsockets)
+    ifneq ($(if $(BREW_LIBWEBSOCKETS),$(wildcard $(BREW_LIBWEBSOCKETS)/lib/libwebsockets.dylib)),)
+        HAS_LIBWEBSOCKETS := 1
+        CFLAGS += -I$(BREW_LIBWEBSOCKETS)/include
+        LDFLAGS_LIBWEBSOCKETS = -L$(BREW_LIBWEBSOCKETS)/lib
     else
         HAS_LIBWEBSOCKETS := 0
     endif
@@ -127,6 +144,32 @@ else
 
     # Check if libwebsockets is available on Linux
     HAS_LIBWEBSOCKETS := $(shell pkg-config --exists libwebsockets 2>/dev/null && echo 1 || (test -f /usr/include/libwebsockets.h && echo 1 || echo 0))
+endif
+
+# Optional-dependency switches for POSIX builds (Windows decides these
+# itself above, from what the MinGW toolchain can link):
+#   make HEMLOCK_NO_FFI=1      build without libffi: no ffi.h or -lffi needed;
+#                              import "lib"/extern fn warn instead of loading
+#   make HEMLOCK_NO_OPENSSL=1  build without OpenSSL: hash/ECDSA builtins throw
+#                              (set automatically on macOS when it is not found)
+#   make HEMLOCK_PREFIX=/path  macOS: look for <prefix>/include/ffi.h,
+#                              openssl/sha.h and libwebsockets.h (and the
+#                              matching <prefix>/lib) before Homebrew's kegs
+# Pass them on the command line or in the environment; the runtime sub-make
+# (runtime/Makefile) honours the same variables.
+ifneq ($(HEMLOCK_WINDOWS),1)
+    ifeq ($(HEMLOCK_NO_FFI),1)
+        CFLAGS += -DHEMLOCK_NO_FFI
+        POSIX_FFI_LIB =
+    else
+        POSIX_FFI_LIB = -lffi
+    endif
+    ifeq ($(HEMLOCK_NO_OPENSSL),1)
+        CFLAGS += -DHEMLOCK_NO_OPENSSL
+        POSIX_CRYPTO_LIB =
+    else
+        POSIX_CRYPTO_LIB = -lcrypto
+    endif
 endif
 
 # Base libraries (always required)
@@ -176,7 +219,7 @@ WIN_LWS_STATIC_LIBS = -Wl,-Bstatic -lwebsockets_static \
                       -lsecur32 -lbcrypt -ladvapi32 -luser32 -lgdi32 -lpsapi \
                       -luserenv -ldbghelp -lole32 -lshell32 -lsynchronization
 else
-LDFLAGS = $(LDFLAGS_LIBFFI) $(LDFLAGS_OPENSSL) -lm -lpthread -lffi -ldl -lz -lcrypto $(EXTRA_LDFLAGS)
+LDFLAGS = $(LDFLAGS_LIBFFI) $(LDFLAGS_OPENSSL) -lm -lpthread $(POSIX_FFI_LIB) -ldl -lz $(POSIX_CRYPTO_LIB) $(EXTRA_LDFLAGS)
 endif
 
 # Conditionally add libwebsockets
@@ -418,7 +461,7 @@ stdlib:
 ifeq ($(HAS_LIBWEBSOCKETS),1)
 	@echo "Building stdlib/c/lws_wrapper.so..."
 ifeq ($(shell uname),Darwin)
-	$(CC) -shared -fPIC -I$(BREW_LIBWEBSOCKETS)/include -I$(BREW_OPENSSL)/include -o stdlib/c/lws_wrapper.so stdlib/c/lws_wrapper.c $(LDFLAGS_LIBWEBSOCKETS) $(LDFLAGS_OPENSSL) -lwebsockets
+	$(CC) -shared -fPIC -I$(BREW_LIBWEBSOCKETS)/include $(if $(BREW_OPENSSL),-I$(BREW_OPENSSL)/include) -o stdlib/c/lws_wrapper.so stdlib/c/lws_wrapper.c $(LDFLAGS_LIBWEBSOCKETS) $(LDFLAGS_OPENSSL) -lwebsockets
 else
 	$(CC) -shared -fPIC -o stdlib/c/lws_wrapper.so stdlib/c/lws_wrapper.c -lwebsockets
 endif
@@ -1112,6 +1155,12 @@ endif
 ifeq ($(HAS_LIBWEBSOCKETS),1)
     RELEASE_CFLAGS += -DHAVE_LIBWEBSOCKETS=1
 endif
+ifeq ($(HEMLOCK_NO_FFI),1)
+    RELEASE_CFLAGS += -DHEMLOCK_NO_FFI
+endif
+ifeq ($(HEMLOCK_NO_OPENSSL),1)
+    RELEASE_CFLAGS += -DHEMLOCK_NO_OPENSSL
+endif
 
 # Release build directory
 RELEASE_BUILD_DIR = build-release
@@ -1167,17 +1216,23 @@ STATIC_BUILD_DIR = build-static
 ifeq ($(shell uname),Darwin)
     # macOS: Can't fully static link, but we can statically link third-party libs
     # System frameworks (libSystem) are always dynamic on macOS
+    # BREW_LIBFFI/BREW_OPENSSL are only set when their headers exist (see the
+    # detection block above); HEMLOCK_NO_FFI/HEMLOCK_NO_OPENSSL drop the lib
     STATIC_LDFLAGS = $(LDFLAGS_LIBFFI) $(LDFLAGS_OPENSSL)
-    ifneq ($(BREW_LIBFFI),)
-        STATIC_LDFLAGS += $(BREW_LIBFFI)/lib/libffi.a
-    else
-        STATIC_LDFLAGS += -lffi
+    ifneq ($(HEMLOCK_NO_FFI),1)
+        ifneq ($(if $(BREW_LIBFFI),$(wildcard $(BREW_LIBFFI)/lib/libffi.a)),)
+            STATIC_LDFLAGS += $(BREW_LIBFFI)/lib/libffi.a
+        else
+            STATIC_LDFLAGS += -lffi
+        endif
     endif
     # libssl must come before libcrypto (ssl depends on crypto)
-    ifneq ($(BREW_OPENSSL),)
-        STATIC_LDFLAGS += $(BREW_OPENSSL)/lib/libssl.a $(BREW_OPENSSL)/lib/libcrypto.a
-    else
-        STATIC_LDFLAGS += -lssl -lcrypto
+    ifneq ($(HEMLOCK_NO_OPENSSL),1)
+        ifneq ($(if $(BREW_OPENSSL),$(wildcard $(BREW_OPENSSL)/lib/libcrypto.a)),)
+            STATIC_LDFLAGS += $(BREW_OPENSSL)/lib/libssl.a $(BREW_OPENSSL)/lib/libcrypto.a
+        else
+            STATIC_LDFLAGS += -lssl -lcrypto
+        endif
     endif
     STATIC_LDFLAGS += -lm -lpthread -lz
     ifeq ($(HAS_LIBWEBSOCKETS),1)
@@ -1197,7 +1252,7 @@ else
     # Requires: libffi-dev, zlib1g-dev, libssl-dev, libwebsockets-dev,
     #           libcap-dev, libuv1-dev, libev-dev
     # Note: libssl must come before libcrypto
-    STATIC_LDFLAGS = -Wl,-Bstatic -lffi -lz -Wl,-Bdynamic -lm -lpthread -ldl
+    STATIC_LDFLAGS = -Wl,-Bstatic $(POSIX_FFI_LIB) -lz -Wl,-Bdynamic -lm -lpthread -ldl
     ifeq ($(HAS_LIBWEBSOCKETS),1)
         # libwebsockets requires: libssl, libcrypto (static), libcap, libuv, libev (dynamic)
         STATIC_LDFLAGS += -Wl,-Bstatic -lwebsockets -lssl -lcrypto -Wl,-Bdynamic -lcap -luv -lev

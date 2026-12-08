@@ -453,16 +453,33 @@ If you get errors about missing libraries (`-lcrypto`, `-lffi`, etc.):
    brew install libffi openssl@3 libwebsockets
    ```
 
-2. Verify Homebrew paths:
+2. Verify the kegs exist (`brew --prefix <formula>` prints a path even for
+   formulas that are not installed, so check the header itself):
    ```bash
-   brew --prefix libffi
-   brew --prefix openssl
+   ls "$(brew --prefix)/opt/libffi/include/ffi.h"
+   ls "$(brew --prefix)/opt/openssl@3/include/openssl/sha.h"
    ```
 
-3. The Makefile should auto-detect these paths. If it doesn't, check that `brew` is in your PATH:
+3. The Makefile auto-detects these paths, using a Homebrew keg only when its
+   header exists (OpenSSL: `openssl`, then `openssl@3`). If it doesn't find
+   them, check that `brew` is in your PATH:
    ```bash
    which brew
    ```
+
+4. Dependencies installed somewhere else (no Homebrew, or a custom prefix)?
+   Point the build at that prefix; `<prefix>/include/ffi.h`,
+   `<prefix>/include/openssl/sha.h` and `<prefix>/include/libwebsockets.h`
+   (with libraries in `<prefix>/lib`) are checked before Homebrew:
+   ```bash
+   make HEMLOCK_PREFIX=$HOME/.local
+   ```
+
+5. Optional dependencies can be switched off: `make HEMLOCK_NO_FFI=1` builds
+   without libffi (`import "lib"` / `extern fn` warn instead of loading), and
+   `make HEMLOCK_NO_OPENSSL=1` builds without OpenSSL (hash/ECDSA builtins
+   throw). When no OpenSSL headers are found on macOS, the build warns and
+   uses `HEMLOCK_NO_OPENSSL` automatically.
 
 ### macOS: BSD Type Errors (`u_int`, `u_char` not found)
 
