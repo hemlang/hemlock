@@ -25,6 +25,7 @@
 #include <libwebsockets.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <unistd.h>
 
 // Serialize lws_create_context / lws_context_destroy across threads.
@@ -619,7 +620,7 @@ HmlValue hml_lws_http_get(HmlValue url_val) {
     };
     info.protocols = protocols;
 
-    struct lws_context *context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    struct lws_context *context = hml_lws_create_context(&info);
     if (!context) {
         hml_lws_response_destroy(resp);
         hml_runtime_error("%s", hml_lws_context_error_message());
@@ -651,7 +652,7 @@ HmlValue hml_lws_http_get(HmlValue url_val) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(context);
+        hml_lws_context_destroy(context);
         hml_lws_response_destroy(resp);
         hml_runtime_error("Failed to connect");
     }
@@ -661,7 +662,7 @@ HmlValue hml_lws_http_get(HmlValue url_val) {
         lws_service(context, HML_LWS_HTTP_SERVICE_POLL_MS);
     }
 
-    lws_context_destroy(context);
+    hml_lws_context_destroy(context);
 
     if (resp->failed || timeout <= 0) {
         hml_lws_response_destroy(resp);
@@ -717,7 +718,7 @@ HmlValue hml_lws_http_get_with_headers(HmlValue url_val, HmlValue headers_val) {
     };
     info.protocols = protocols;
 
-    struct lws_context *context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    struct lws_context *context = hml_lws_create_context(&info);
     if (!context) {
         hml_lws_response_destroy(resp);
         hml_runtime_error("%s", hml_lws_context_error_message());
@@ -745,7 +746,7 @@ HmlValue hml_lws_http_get_with_headers(HmlValue url_val, HmlValue headers_val) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(context);
+        hml_lws_context_destroy(context);
         hml_lws_response_destroy(resp);
         hml_runtime_error("Failed to connect");
     }
@@ -755,7 +756,7 @@ HmlValue hml_lws_http_get_with_headers(HmlValue url_val, HmlValue headers_val) {
         lws_service(context, HML_LWS_HTTP_SERVICE_POLL_MS);
     }
 
-    lws_context_destroy(context);
+    hml_lws_context_destroy(context);
 
     if (resp->failed || timeout <= 0) {
         hml_lws_response_destroy(resp);
@@ -826,7 +827,7 @@ static HmlValue hml_lws_http_perform(const char *method,
     };
     info.protocols = protocols;
 
-    struct lws_context *context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    struct lws_context *context = hml_lws_create_context(&info);
     if (!context) {
         hml_lws_response_destroy(resp);
         hml_runtime_error("%s", hml_lws_context_error_message());
@@ -854,7 +855,7 @@ static HmlValue hml_lws_http_perform(const char *method,
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(context);
+        hml_lws_context_destroy(context);
         hml_lws_response_destroy(resp);
         hml_runtime_error("Failed to connect");
     }
@@ -864,7 +865,7 @@ static HmlValue hml_lws_http_perform(const char *method,
         lws_service(context, HML_LWS_HTTP_SERVICE_POLL_MS);
     }
 
-    lws_context_destroy(context);
+    hml_lws_context_destroy(context);
     hml_free_request_body(resp);
 
     if (resp->failed || timeout <= 0) {
@@ -1002,7 +1003,7 @@ HmlValue hml_lws_http_get_timeout(HmlValue url_val, HmlValue timeout_val) {
     };
     info.protocols = protocols;
 
-    struct lws_context *context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    struct lws_context *context = hml_lws_create_context(&info);
     if (!context) {
         hml_lws_response_destroy(resp);
         hml_runtime_error("%s", hml_lws_context_error_message());
@@ -1030,7 +1031,7 @@ HmlValue hml_lws_http_get_timeout(HmlValue url_val, HmlValue timeout_val) {
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(context);
+        hml_lws_context_destroy(context);
         hml_lws_response_destroy(resp);
         hml_runtime_error("Failed to connect");
     }
@@ -1040,7 +1041,7 @@ HmlValue hml_lws_http_get_timeout(HmlValue url_val, HmlValue timeout_val) {
         lws_service(context, HML_LWS_HTTP_SERVICE_POLL_MS);
     }
 
-    lws_context_destroy(context);
+    hml_lws_context_destroy(context);
 
     if (resp->failed || timeout <= 0) {
         hml_lws_response_destroy(resp);
@@ -1279,13 +1280,13 @@ typedef struct hml_http_stream_chunk {
 typedef struct {
     struct lws_context *context;
     struct lws *wsi;
-    int status_code;
+    _Atomic int status_code;
     char *headers;
-    int established;     // Headers received
-    int complete;        // Response fully received
-    int failed;
+    _Atomic int established;     // Headers received
+    _Atomic int complete;        // Response fully received
+    _Atomic int failed;
     pthread_t service_thread;
-    volatile int shutdown;
+    _Atomic int shutdown;
     // Thread-safe chunk queue
     hml_http_stream_chunk_t *chunk_head;
     hml_http_stream_chunk_t *chunk_tail;
@@ -1555,7 +1556,7 @@ HmlValue hml_lws_http_stream_start(HmlValue method_val, HmlValue url_val,
     };
     info.protocols = stream_protocols;
 
-    stream->context = (hml_lws_configure_macos_ca_file(), hml_runtime_pin_stdio(), lws_create_context(&info));
+    stream->context = hml_lws_create_context(&info);
     if (!stream->context) {
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
@@ -1584,7 +1585,7 @@ HmlValue hml_lws_http_stream_start(HmlValue method_val, HmlValue url_val,
     }
 
     if (!lws_client_connect_via_info(&connect_info)) {
-        lws_context_destroy(stream->context);
+        hml_lws_context_destroy(stream->context);
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
         pthread_mutex_destroy(&stream->chunk_mutex);
@@ -1601,7 +1602,7 @@ HmlValue hml_lws_http_stream_start(HmlValue method_val, HmlValue url_val,
     }
 
     if (stream->failed || (!stream->established && wait_iters <= 0)) {
-        lws_context_destroy(stream->context);
+        hml_lws_context_destroy(stream->context);
         if (stream->headers) free(stream->headers);
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
@@ -1613,7 +1614,7 @@ HmlValue hml_lws_http_stream_start(HmlValue method_val, HmlValue url_val,
 
     stream->shutdown = 0;
     if (pthread_create(&stream->service_thread, NULL, hml_http_stream_service_thread, stream) != 0) {
-        lws_context_destroy(stream->context);
+        hml_lws_context_destroy(stream->context);
         if (stream->headers) free(stream->headers);
         if (stream->post_body) free(stream->post_body);
         if (stream->content_type) free(stream->content_type);
@@ -1740,6 +1741,10 @@ HmlValue hml_lws_http_stream_close(HmlValue stream_val) {
 
     stream->shutdown = 1;
     stream->complete = 1;
+    pthread_mutex_lock(&stream->chunk_mutex);
+    pthread_cond_broadcast(&stream->chunk_cond);
+    pthread_mutex_unlock(&stream->chunk_mutex);
+    if (stream->context) lws_cancel_service(stream->context);
     pthread_join(stream->service_thread, NULL);
 
     pthread_mutex_lock(&stream->chunk_mutex);
@@ -1755,7 +1760,7 @@ HmlValue hml_lws_http_stream_close(HmlValue stream_val) {
     pthread_mutex_destroy(&stream->chunk_mutex);
     pthread_cond_destroy(&stream->chunk_cond);
 
-    if (stream->context) lws_context_destroy(stream->context);
+    if (stream->context) hml_lws_context_destroy(stream->context);
     if (stream->headers) free(stream->headers);
     if (stream->post_body) free(stream->post_body);
     if (stream->content_type) free(stream->content_type);
@@ -1822,8 +1827,8 @@ typedef struct hml_ws_connection {
     pthread_t service_thread;
     _Atomic int shutdown;
     int has_own_thread;
-    int owns_memory;
-    struct hml_ws_connection *server_next;
+    _Atomic int refs;
+    int session_gone;                       /* service thread only: lws session closed/destroyed */
     struct hml_ws_connection *pending_next; /* server: accept() queue */
     int pending;                            /* server: in the accept() queue */
     unsigned char *rx_buf;                  /* service thread only: a message still arriving */
@@ -1855,6 +1860,25 @@ static void hml_ws_send_clear(hml_ws_connection_t *conn) {
     pthread_mutex_unlock(&hml_ws_send_mutex);
 }
 
+static void hml_ws_conn_unref(hml_ws_connection_t *conn) {
+    if (!conn) return;
+    if (atomic_fetch_sub(&conn->refs, 1) != 1) return;
+    hml_ws_send_clear(conn);
+    pthread_mutex_lock(&hml_ws_send_mutex);
+    hml_ws_message_t *msg = conn->msg_queue_head;
+    conn->msg_queue_head = conn->msg_queue_tail = NULL;
+    conn->recv_bytes = 0;
+    pthread_mutex_unlock(&hml_ws_send_mutex);
+    while (msg) {
+        hml_ws_message_t *next = msg->next;
+        free(msg->data);
+        free(msg);
+        msg = next;
+    }
+    free(conn->rx_buf);
+    free(conn);
+}
+
 static int hml_ws_enqueue(hml_ws_connection_t *conn, const void *data,
                           size_t len, int binary) {
     if (!conn || len > HML_WS_SEND_LIMIT - (sizeof(hml_ws_message_t) + LWS_PRE + 1)) return -1;
@@ -1866,7 +1890,7 @@ static int hml_ws_enqueue(hml_ws_connection_t *conn, const void *data,
     msg->len = len;
     msg->is_binary = binary;
     pthread_mutex_lock(&hml_ws_send_mutex);
-    if (conn->closed || conn->close_requested ||
+    if (conn->closed || conn->close_requested || !conn->context ||
         conn->send_bytes > HML_WS_SEND_LIMIT - len - (sizeof(hml_ws_message_t) + LWS_PRE + 1)) {
         pthread_mutex_unlock(&hml_ws_send_mutex);
         free(msg->data); free(msg); return -1;
@@ -1875,7 +1899,7 @@ static int hml_ws_enqueue(hml_ws_connection_t *conn, const void *data,
     else conn->send_head = msg;
     conn->send_tail = msg;
     conn->send_bytes += len + sizeof(*msg) + LWS_PRE + 1;
-    if (conn->context) lws_cancel_service(conn->context);
+    lws_cancel_service(conn->context);
     pthread_mutex_unlock(&hml_ws_send_mutex);
     return 0;
 }
@@ -1992,10 +2016,189 @@ typedef struct {
     _Atomic int closed;
     pthread_t service_thread;
     _Atomic int shutdown;
+    _Atomic int refs;
     pthread_mutex_t pending_mutex;
-    hml_ws_connection_t *connections;
-    size_t connection_count;
 } hml_ws_server_t;
+
+static void hml_ws_server_unref(hml_ws_server_t *server) {
+    if (!server) return;
+    if (atomic_fetch_sub(&server->refs, 1) != 1) return;
+    pthread_mutex_destroy(&server->pending_mutex);
+    free(server);
+}
+
+/* Generation-tagged handle tables so raw HML_VAL_PTR handles copied across
+ * spawned tasks can never dereference a freed connection or server after
+ * another task calls close(). */
+#define HML_WS_IDX_BITS 20u
+#define HML_WS_IDX_MASK (((uintptr_t)1u << HML_WS_IDX_BITS) - 1u)
+#if UINTPTR_MAX > 0xffffffffu
+#define HML_WS_GEN_MASK ((uint32_t)0xffffffffu)
+#else
+#define HML_WS_GEN_MASK ((uint32_t)((1u << (32u - HML_WS_IDX_BITS)) - 1u))
+#endif
+
+typedef struct {
+    hml_ws_connection_t *conn;
+    uint32_t gen;
+} hml_ws_conn_slot_t;
+
+typedef struct {
+    hml_ws_server_t *server;
+    uint32_t gen;
+} hml_ws_server_slot_t;
+
+static pthread_mutex_t hml_ws_handle_mutex = PTHREAD_MUTEX_INITIALIZER;
+static hml_ws_conn_slot_t *hml_ws_conn_slots = NULL;
+static size_t hml_ws_conn_slots_cap = 0;
+static hml_ws_server_slot_t *hml_ws_server_slots = NULL;
+static size_t hml_ws_server_slots_cap = 0;
+
+static void *hml_ws_handle_encode(size_t idx, uint32_t gen) {
+    return (void *)(((uintptr_t)gen << HML_WS_IDX_BITS) | (uintptr_t)(idx + 1));
+}
+
+static int hml_ws_handle_decode(void *handle, size_t *out_idx, uint32_t *out_gen) {
+    uintptr_t raw = (uintptr_t)handle;
+    uintptr_t idx_plus_1 = raw & HML_WS_IDX_MASK;
+    uint32_t gen = (uint32_t)(raw >> HML_WS_IDX_BITS);
+    if (idx_plus_1 == 0 || gen == 0) return 0;
+    *out_idx = (size_t)(idx_plus_1 - 1);
+    *out_gen = gen;
+    return 1;
+}
+
+static void *hml_ws_conn_handle_alloc(hml_ws_connection_t *conn) {
+    pthread_mutex_lock(&hml_ws_handle_mutex);
+    size_t idx = hml_ws_conn_slots_cap;
+    for (size_t i = 0; i < hml_ws_conn_slots_cap; i++) {
+        if (!hml_ws_conn_slots[i].conn) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == hml_ws_conn_slots_cap) {
+        size_t new_cap = hml_ws_conn_slots_cap ? hml_ws_conn_slots_cap * 2 : 64;
+        if (new_cap > (size_t)HML_WS_IDX_MASK) new_cap = (size_t)HML_WS_IDX_MASK;
+        if (idx >= new_cap) {
+            pthread_mutex_unlock(&hml_ws_handle_mutex);
+            return NULL;
+        }
+        hml_ws_conn_slot_t *grown = realloc(hml_ws_conn_slots, new_cap * sizeof(*grown));
+        if (!grown) {
+            pthread_mutex_unlock(&hml_ws_handle_mutex);
+            return NULL;
+        }
+        memset(grown + hml_ws_conn_slots_cap, 0,
+               (new_cap - hml_ws_conn_slots_cap) * sizeof(*grown));
+        hml_ws_conn_slots = grown;
+        hml_ws_conn_slots_cap = new_cap;
+    }
+    uint32_t gen = (hml_ws_conn_slots[idx].gen + 1u) & HML_WS_GEN_MASK;
+    if (gen == 0) gen = 1;
+    hml_ws_conn_slots[idx].gen = gen;
+    hml_ws_conn_slots[idx].conn = conn;
+    pthread_mutex_unlock(&hml_ws_handle_mutex);
+    return hml_ws_handle_encode(idx, gen);
+}
+
+static hml_ws_connection_t *hml_ws_conn_handle_retain(void *handle) {
+    size_t idx;
+    uint32_t gen;
+    if (!hml_ws_handle_decode(handle, &idx, &gen)) return NULL;
+    pthread_mutex_lock(&hml_ws_handle_mutex);
+    hml_ws_connection_t *conn = NULL;
+    if (idx < hml_ws_conn_slots_cap &&
+        hml_ws_conn_slots[idx].gen == gen &&
+        hml_ws_conn_slots[idx].conn != NULL) {
+        conn = hml_ws_conn_slots[idx].conn;
+        atomic_fetch_add(&conn->refs, 1);
+    }
+    pthread_mutex_unlock(&hml_ws_handle_mutex);
+    return conn;
+}
+
+static hml_ws_connection_t *hml_ws_conn_handle_take(void *handle) {
+    size_t idx;
+    uint32_t gen;
+    if (!hml_ws_handle_decode(handle, &idx, &gen)) return NULL;
+    pthread_mutex_lock(&hml_ws_handle_mutex);
+    hml_ws_connection_t *conn = NULL;
+    if (idx < hml_ws_conn_slots_cap &&
+        hml_ws_conn_slots[idx].gen == gen &&
+        hml_ws_conn_slots[idx].conn != NULL) {
+        conn = hml_ws_conn_slots[idx].conn;
+        hml_ws_conn_slots[idx].conn = NULL;
+    }
+    pthread_mutex_unlock(&hml_ws_handle_mutex);
+    return conn;
+}
+
+static void *hml_ws_server_handle_alloc(hml_ws_server_t *server) {
+    pthread_mutex_lock(&hml_ws_handle_mutex);
+    size_t idx = hml_ws_server_slots_cap;
+    for (size_t i = 0; i < hml_ws_server_slots_cap; i++) {
+        if (!hml_ws_server_slots[i].server) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == hml_ws_server_slots_cap) {
+        size_t new_cap = hml_ws_server_slots_cap ? hml_ws_server_slots_cap * 2 : 16;
+        if (new_cap > (size_t)HML_WS_IDX_MASK) new_cap = (size_t)HML_WS_IDX_MASK;
+        if (idx >= new_cap) {
+            pthread_mutex_unlock(&hml_ws_handle_mutex);
+            return NULL;
+        }
+        hml_ws_server_slot_t *grown = realloc(hml_ws_server_slots, new_cap * sizeof(*grown));
+        if (!grown) {
+            pthread_mutex_unlock(&hml_ws_handle_mutex);
+            return NULL;
+        }
+        memset(grown + hml_ws_server_slots_cap, 0,
+               (new_cap - hml_ws_server_slots_cap) * sizeof(*grown));
+        hml_ws_server_slots = grown;
+        hml_ws_server_slots_cap = new_cap;
+    }
+    uint32_t gen = (hml_ws_server_slots[idx].gen + 1u) & HML_WS_GEN_MASK;
+    if (gen == 0) gen = 1;
+    hml_ws_server_slots[idx].gen = gen;
+    hml_ws_server_slots[idx].server = server;
+    pthread_mutex_unlock(&hml_ws_handle_mutex);
+    return hml_ws_handle_encode(idx, gen);
+}
+
+static hml_ws_server_t *hml_ws_server_handle_retain(void *handle) {
+    size_t idx;
+    uint32_t gen;
+    if (!hml_ws_handle_decode(handle, &idx, &gen)) return NULL;
+    pthread_mutex_lock(&hml_ws_handle_mutex);
+    hml_ws_server_t *server = NULL;
+    if (idx < hml_ws_server_slots_cap &&
+        hml_ws_server_slots[idx].gen == gen &&
+        hml_ws_server_slots[idx].server != NULL) {
+        server = hml_ws_server_slots[idx].server;
+        atomic_fetch_add(&server->refs, 1);
+    }
+    pthread_mutex_unlock(&hml_ws_handle_mutex);
+    return server;
+}
+
+static hml_ws_server_t *hml_ws_server_handle_take(void *handle) {
+    size_t idx;
+    uint32_t gen;
+    if (!hml_ws_handle_decode(handle, &idx, &gen)) return NULL;
+    pthread_mutex_lock(&hml_ws_handle_mutex);
+    hml_ws_server_t *server = NULL;
+    if (idx < hml_ws_server_slots_cap &&
+        hml_ws_server_slots[idx].gen == gen &&
+        hml_ws_server_slots[idx].server != NULL) {
+        server = hml_ws_server_slots[idx].server;
+        hml_ws_server_slots[idx].server = NULL;
+    }
+    pthread_mutex_unlock(&hml_ws_handle_mutex);
+    return server;
+}
 
 // Forward declarations for callbacks
 static int hml_ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
@@ -2089,16 +2292,16 @@ static int hml_ws_server_callback(struct lws *wsi, enum lws_callback_reasons rea
             break;
 
         case LWS_CALLBACK_ESTABLISHED:
-            /* Bounded stable handles avoid use-after-free in async consumers
-             * when lws destroys its per-session userdata on remote close. */
-            if (!server || !slot || server->connection_count >= 4096) return -1;
+            if (!server || !slot) return -1;
             conn = calloc(1, sizeof(*conn));
             if (!conn) return -1;
             conn->wsi = wsi;
             conn->context = lws_get_context(wsi);
             conn->shutdown = 0;
             conn->has_own_thread = 0;
-            conn->owns_memory = 0;
+            /* Two references: one for the lws session, one for the pending
+             * queue (transferred to the accept() handle slot). */
+            atomic_store(&conn->refs, 2);
             /* Queue it for accept(); connections that arrive together all
              * wait their turn. */
             pthread_mutex_lock(&server->pending_mutex);
@@ -2116,9 +2319,6 @@ static int hml_ws_server_callback(struct lws *wsi, enum lws_callback_reasons rea
                 return -1;
             }
             *slot = conn;
-            conn->server_next = server->connections;
-            server->connections = conn;
-            server->connection_count++;
             break;
 
         case LWS_CALLBACK_RECEIVE:
@@ -2142,20 +2342,24 @@ static int hml_ws_server_callback(struct lws *wsi, enum lws_callback_reasons rea
             break;
 
         case LWS_CALLBACK_CLOSED:
-            if (conn) {
+        case LWS_CALLBACK_WSI_DESTROY:
+            if (conn && !conn->session_gone) {
+                conn->session_gone = 1;
                 /* Preserve unread queued messages so recv() can still deliver
                  * packets received before the peer disconnected; only discard
                  * them if the connection was never accepted. */
                 pthread_mutex_lock(&hml_ws_send_mutex);
                 conn->closed = 1;
                 conn->wsi = NULL;
+                conn->context = NULL;
                 pthread_mutex_unlock(&hml_ws_send_mutex);
                 hml_ws_send_clear(conn);
                 free(conn->rx_buf);
                 conn->rx_buf = NULL;
                 conn->rx_len = 0;
                 conn->rx_cap = 0;
-                /* never accepted: take it out of the queue (the server frees it) */
+                if (slot) *slot = NULL;
+                /* never accepted: take it out of the queue and drop the queue's ref */
                 int was_pending = 0;
                 if (server) {
                     pthread_mutex_lock(&server->pending_mutex);
@@ -2174,16 +2378,9 @@ static int hml_ws_server_callback(struct lws *wsi, enum lws_callback_reasons rea
                     pthread_mutex_unlock(&server->pending_mutex);
                 }
                 if (was_pending) {
-                    pthread_mutex_lock(&hml_ws_send_mutex);
-                    hml_ws_message_t *msg = conn->msg_queue_head;
-                    conn->msg_queue_head = conn->msg_queue_tail = NULL;
-                    conn->recv_bytes = 0;
-                    pthread_mutex_unlock(&hml_ws_send_mutex);
-                    while (msg) {
-                        hml_ws_message_t *next = msg->next;
-                        free(msg->data); free(msg); msg = next;
-                    }
+                    hml_ws_conn_unref(conn);
                 }
+                hml_ws_conn_unref(conn);
             }
             break;
 
@@ -2287,7 +2484,7 @@ HmlValue hml_lws_ws_connect(HmlValue url_val) {
     if (!conn) {
         hml_runtime_error("Failed to allocate WebSocket connection");
     }
-    conn->owns_memory = 1;
+    atomic_store(&conn->refs, 1);
 
     struct lws_context_creation_info info;
     memset(&info, 0, sizeof(info));
@@ -2358,23 +2555,42 @@ HmlValue hml_lws_ws_connect(HmlValue url_val) {
         hml_runtime_error("Failed to create WebSocket service thread");
     }
 
-    return hml_val_ptr(conn);
+    void *handle = hml_ws_conn_handle_alloc(conn);
+    if (!handle) {
+        conn->closed = 1;
+        conn->shutdown = 1;
+        lws_cancel_service(conn->context);
+        pthread_join(conn->service_thread, NULL);
+        hml_lws_context_destroy(conn->context);
+        hml_ws_conn_unref(conn);
+        hml_runtime_error("Failed to register WebSocket handle");
+    }
+
+    return hml_val_ptr(handle);
 }
 
 // __lws_ws_send_text(conn: ptr, text: string): i32
 HmlValue hml_lws_ws_send_text(HmlValue conn_val, HmlValue text_val) {
     if (conn_val.type != HML_VAL_PTR || text_val.type != HML_VAL_STRING)
         return hml_val_i32(-1);
+    hml_ws_connection_t *conn = hml_ws_conn_handle_retain(conn_val.as.as_ptr);
+    if (!conn) return hml_val_i32(-1);
     const char *text = text_val.as.as_string->data;
-    return hml_val_i32(hml_ws_enqueue(conn_val.as.as_ptr, text, strlen(text), 0));
+    int res = hml_ws_enqueue(conn, text, strlen(text), 0);
+    hml_ws_conn_unref(conn);
+    return hml_val_i32(res);
 }
 
 // __lws_ws_send_binary(conn: ptr, buffer: buffer): i32
 HmlValue hml_lws_ws_send_binary(HmlValue conn_val, HmlValue buffer_val) {
     if (conn_val.type != HML_VAL_PTR || buffer_val.type != HML_VAL_BUFFER)
         return hml_val_i32(-1);
+    hml_ws_connection_t *conn = hml_ws_conn_handle_retain(conn_val.as.as_ptr);
+    if (!conn) return hml_val_i32(-1);
     HmlBuffer *buf = buffer_val.as.as_buffer;
-    return hml_val_i32(hml_ws_enqueue(conn_val.as.as_ptr, buf->data, buf->length, 1));
+    int res = hml_ws_enqueue(conn, buf->data, buf->length, 1);
+    hml_ws_conn_unref(conn);
+    return hml_val_i32(res);
 }
 
 // __lws_ws_recv(conn: ptr, timeout_ms: i32): ptr
@@ -2383,7 +2599,7 @@ HmlValue hml_lws_ws_recv(HmlValue conn_val, HmlValue timeout_val) {
         return hml_val_null();
     }
 
-    hml_ws_connection_t *conn = (hml_ws_connection_t *)conn_val.as.as_ptr;
+    hml_ws_connection_t *conn = hml_ws_conn_handle_retain(conn_val.as.as_ptr);
     /* a closed connection still delivers what it received first */
     if (!conn) {
         return hml_val_null();
@@ -2403,17 +2619,22 @@ HmlValue hml_lws_ws_recv(HmlValue conn_val, HmlValue timeout_val) {
             }
             msg->next = NULL;
             pthread_mutex_unlock(&hml_ws_send_mutex);
+            hml_ws_conn_unref(conn);
             return hml_val_ptr(msg);
         }
         pthread_mutex_unlock(&hml_ws_send_mutex);
 
         /* Closed only once the queue is empty: a message and the close frame
          * can both arrive during one sleep, and the message still counts. */
-        if (conn->closed) return hml_val_null();
+        if (conn->closed) {
+            hml_ws_conn_unref(conn);
+            return hml_val_null();
+        }
         usleep(10000);  // 10ms sleep
         if (iterations > 0) iterations--;
     }
 
+    hml_ws_conn_unref(conn);
     return hml_val_null();
 }
 
@@ -2497,76 +2718,97 @@ HmlValue hml_lws_ws_close(HmlValue conn_val) {
         return hml_val_null();
     }
 
-    hml_ws_connection_t *conn = (hml_ws_connection_t *)conn_val.as.as_ptr;
-    if (conn) {
+    hml_ws_connection_t *conn = hml_ws_conn_handle_take(conn_val.as.as_ptr);
+    if (!conn) {
+        return hml_val_null();
+    }
+
+    if (!conn->has_own_thread) {
         /* A server-side connection belongs to the server's lws context, which
          * only its service thread may touch. Ask that thread to close it: the
          * wake-up arrives as LWS_CALLBACK_EVENT_WAIT_CANCELLED, which requests
          * a writeable callback, and returning -1 from that sends the close
          * frame. */
-        int server_side = !conn->has_own_thread;
-        if (server_side && !conn->closed) {
+        pthread_mutex_lock(&hml_ws_send_mutex);
+        int live = (conn->wsi != NULL && !conn->closed && conn->context != NULL);
+        if (live) {
             conn->close_requested = 1;
-            if (conn->context) {
-                lws_cancel_service(conn->context);
-            }
         }
-        /* A client's queued sends go out before its thread stops: what was sent
-         * before close() is delivered, as it was when sends wrote directly. */
-        if (!server_side && conn->established && !conn->closed && !conn->failed) {
-            for (int waited = 0; waited < HML_WS_CLIENT_DRAIN_MS && !conn->closed && !hml_ws_send_empty(conn); waited++) {
-                lws_cancel_service(conn->context);
-                usleep(1000);
-            }
-        }
-
         conn->closed = 1;
-        conn->shutdown = 1;
-
-        // Wake the service thread so it re-checks `shutdown`: its loop is
-        // `while (!shutdown) lws_service(ctx, 50)`, and that timeout argument
-        // has been ignored since lws 3.2 -- under the libuv event loop
-        // lws_service() blocks until something happens, so the flag alone is
-        // never noticed and the join below waits forever.
-        if (conn->has_own_thread && conn->context) {
+        if (live) {
             lws_cancel_service(conn->context);
         }
-
-        if (conn->has_own_thread) {
-            pthread_join(conn->service_thread, NULL);
-        }
-
-        pthread_mutex_lock(&hml_ws_send_mutex);
         hml_ws_message_t *msg = conn->msg_queue_head;
-        while (msg) {
-            hml_ws_message_t *next = msg->next;
-            if (msg->data) free(msg->data);
-            free(msg);
-            msg = next;
-        }
-        conn->msg_queue_head = NULL; /* recv may still look at the queue */
+        conn->msg_queue_head = NULL;
         conn->msg_queue_tail = NULL;
         conn->recv_bytes = 0;
         pthread_mutex_unlock(&hml_ws_send_mutex);
 
-        /* A server connection's queue is its service thread's to flush and free. */
-        if (!server_side) {
-            hml_ws_send_clear(conn);
-            free(conn->rx_buf);
-            conn->rx_buf = NULL;
-            conn->rx_len = 0;
-            conn->rx_cap = 0;
+        while (msg) {
+            hml_ws_message_t *next = msg->next;
+            free(msg->data);
+            free(msg);
+            msg = next;
         }
 
-        if (conn->has_own_thread && conn->context) {
-            hml_lws_context_destroy(conn->context);
-        }
+        hml_ws_conn_unref(conn);
+        return hml_val_null();
+    }
 
-        if (conn->owns_memory) {
-            free(conn);
+    /* A client's queued sends go out before its thread stops: what was sent
+     * before close() is delivered, as it was when sends wrote directly. */
+    conn->close_requested = 1;
+    if (conn->established && !conn->closed && !conn->failed) {
+        for (int waited = 0; waited < HML_WS_CLIENT_DRAIN_MS && !conn->closed && !hml_ws_send_empty(conn); waited++) {
+            if (conn->context) {
+                lws_cancel_service(conn->context);
+            }
+            usleep(1000);
         }
     }
 
+    // Wake the service thread so it re-checks `shutdown`: its loop is
+    // `while (!shutdown) lws_service(ctx, 50)`, and that timeout argument
+    // has been ignored since lws 3.2 -- under the libuv event loop
+    // lws_service() blocks until something happens, so the flag alone is
+    // never noticed and the join below waits forever.
+    pthread_mutex_lock(&hml_ws_send_mutex);
+    conn->closed = 1;
+    conn->shutdown = 1;
+    if (conn->context) {
+        lws_cancel_service(conn->context);
+    }
+    pthread_mutex_unlock(&hml_ws_send_mutex);
+
+    pthread_join(conn->service_thread, NULL);
+
+    pthread_mutex_lock(&hml_ws_send_mutex);
+    struct lws_context *ctx = conn->context;
+    conn->context = NULL;
+    hml_ws_message_t *msg = conn->msg_queue_head;
+    conn->msg_queue_head = NULL; /* concurrent recv may still look at the queue */
+    conn->msg_queue_tail = NULL;
+    conn->recv_bytes = 0;
+    pthread_mutex_unlock(&hml_ws_send_mutex);
+
+    while (msg) {
+        hml_ws_message_t *next = msg->next;
+        free(msg->data);
+        free(msg);
+        msg = next;
+    }
+
+    hml_ws_send_clear(conn);
+    free(conn->rx_buf);
+    conn->rx_buf = NULL;
+    conn->rx_len = 0;
+    conn->rx_cap = 0;
+
+    if (ctx) {
+        hml_lws_context_destroy(ctx);
+    }
+
+    hml_ws_conn_unref(conn);
     return hml_val_null();
 }
 
@@ -2576,8 +2818,13 @@ HmlValue hml_lws_ws_is_closed(HmlValue conn_val) {
         return hml_val_i32(1);
     }
 
-    hml_ws_connection_t *conn = (hml_ws_connection_t *)conn_val.as.as_ptr;
-    return hml_val_i32(conn ? conn->closed : 1);
+    hml_ws_connection_t *conn = hml_ws_conn_handle_retain(conn_val.as.as_ptr);
+    if (!conn) {
+        return hml_val_i32(1);
+    }
+    int closed = conn->closed;
+    hml_ws_conn_unref(conn);
+    return hml_val_i32(closed);
 }
 
 // __lws_ws_server_create(host: string, port: i32): ptr
@@ -2599,6 +2846,7 @@ HmlValue hml_lws_ws_server_create(HmlValue host_val, HmlValue port_val) {
     }
 
     server->port = port;
+    atomic_store(&server->refs, 1);
     pthread_mutex_init(&server->pending_mutex, NULL);
 
     struct lws_context_creation_info info;
@@ -2629,7 +2877,18 @@ HmlValue hml_lws_ws_server_create(HmlValue host_val, HmlValue port_val) {
         hml_runtime_error("Failed to create WebSocket server thread");
     }
 
-    return hml_val_ptr(server);
+    void *handle = hml_ws_server_handle_alloc(server);
+    if (!handle) {
+        server->closed = 1;
+        server->shutdown = 1;
+        lws_cancel_service(server->context);
+        pthread_join(server->service_thread, NULL);
+        hml_lws_context_destroy(server->context);
+        hml_ws_server_unref(server);
+        hml_runtime_error("Failed to register WebSocket server handle");
+    }
+
+    return hml_val_ptr(handle);
 }
 
 // __lws_ws_server_accept(server: ptr, timeout_ms: i32): ptr
@@ -2638,8 +2897,9 @@ HmlValue hml_lws_ws_server_accept(HmlValue server_val, HmlValue timeout_val) {
         return hml_val_null();
     }
 
-    hml_ws_server_t *server = (hml_ws_server_t *)server_val.as.as_ptr;
+    hml_ws_server_t *server = hml_ws_server_handle_retain(server_val.as.as_ptr);
     if (!server || server->closed) {
+        hml_ws_server_unref(server);
         return hml_val_null();
     }
 
@@ -2649,6 +2909,7 @@ HmlValue hml_lws_ws_server_accept(HmlValue server_val, HmlValue timeout_val) {
     while (iterations != 0) {
         // Check if server was closed before accessing its mutex
         if (server->closed) {
+            hml_ws_server_unref(server);
             return hml_val_null();
         }
 
@@ -2664,13 +2925,26 @@ HmlValue hml_lws_ws_server_accept(HmlValue server_val, HmlValue timeout_val) {
         pthread_mutex_unlock(&server->pending_mutex);
 
         if (conn) {
-            return hml_val_ptr(conn);
+            void *handle = hml_ws_conn_handle_alloc(conn);
+            hml_ws_server_unref(server);
+            if (!handle) {
+                pthread_mutex_lock(&hml_ws_send_mutex);
+                int live = (conn->wsi != NULL && !conn->closed && conn->context != NULL);
+                if (live) conn->close_requested = 1;
+                conn->closed = 1;
+                if (live) lws_cancel_service(conn->context);
+                pthread_mutex_unlock(&hml_ws_send_mutex);
+                hml_ws_conn_unref(conn);
+                return hml_val_null();
+            }
+            return hml_val_ptr(handle);
         }
 
         usleep(10000);  // 10ms sleep
         if (iterations > 0) iterations--;
     }
 
+    hml_ws_server_unref(server);
     return hml_val_null();
 }
 
@@ -2680,44 +2954,29 @@ HmlValue hml_lws_ws_server_close(HmlValue server_val) {
         return hml_val_null();
     }
 
-    hml_ws_server_t *server = (hml_ws_server_t *)server_val.as.as_ptr;
-    if (server) {
-        // Signal shutdown - accept() checks this flag before each iteration
-        server->closed = 1;
-        server->shutdown = 1;
-        // Wait for any in-flight accept() or recv() calls to notice the
-        // shutdown flag and exit.  recv() polls with 10ms sleeps and may
-        // be in the middle of a 100ms timeout, so 200ms gives plenty of
-        // margin.
-        usleep(200000);
-        // Wake the service thread so it re-checks `shutdown` -- see the note
-        // in the connection close above. Without this the join never returns
-        // and the process hangs after its last statement.
-        if (server->context) {
-            lws_cancel_service(server->context);
-        }
-        pthread_join(server->service_thread, NULL);
-        // Destroying the context closes every live session, and those close
-        // callbacks take pending_mutex, so the mutex outlives the context.
-        if (server->context) {
-            hml_lws_context_destroy(server->context);
-        }
-        pthread_mutex_destroy(&server->pending_mutex);
-        hml_ws_connection_t *conn = server->connections;
-        while (conn) {
-            hml_ws_connection_t *next = conn->server_next;
-            hml_ws_send_clear(conn);
-            hml_ws_message_t *msg = conn->msg_queue_head;
-            while (msg) {
-                hml_ws_message_t *next_msg = msg->next;
-                free(msg->data); free(msg); msg = next_msg;
-            }
-            free(conn->rx_buf);
-            free(conn);
-            conn = next;
-        }
-        free(server);
+    hml_ws_server_t *server = hml_ws_server_handle_take(server_val.as.as_ptr);
+    if (!server) {
+        return hml_val_null();
     }
+
+    // Signal shutdown - accept() checks this flag before each iteration
+    server->closed = 1;
+    server->shutdown = 1;
+    // Wake the service thread so it re-checks `shutdown` -- see the note
+    // in the connection close above. Without this the join never returns
+    // and the process hangs after its last statement.
+    if (server->context) {
+        lws_cancel_service(server->context);
+    }
+    pthread_join(server->service_thread, NULL);
+    // Destroying the context closes every live session (triggering
+    // LWS_CALLBACK_WSI_DESTROY which unlinks pending sessions and drops each
+    // session's reference). pending_mutex stays alive until server->refs hits 0.
+    if (server->context) {
+        hml_lws_context_destroy(server->context);
+        server->context = NULL;
+    }
+    hml_ws_server_unref(server);
 
     return hml_val_null();
 }

@@ -93,10 +93,12 @@ fn _TcpStream_from_socket(sock) {
 			// Read all available data (up to 64KB)
 			let chunks = [];
 			let total_size = 0;
+			let empty_chunk = null;
 
 			loop {
 				let chunk = self._socket.recv(4096);
 				if (chunk.length == 0) {
+					empty_chunk = chunk;
 					break;
 				}
 				chunks.push(chunk);
@@ -110,7 +112,7 @@ fn _TcpStream_from_socket(sock) {
 
 			// Combine all chunks into single buffer
 			if (chunks.length == 0) {
-				return buffer(0);
+				return empty_chunk;
 			}
 
 			if (chunks.length == 1) {

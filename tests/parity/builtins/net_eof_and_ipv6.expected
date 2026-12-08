@@ -1,0 +1,5 @@
+eof_len: 0
+body_len: 9
+sendto_caught: true
+v6_tcp_peer: ::1
+v6_udp: 7 ::1

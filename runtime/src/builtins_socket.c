@@ -137,6 +137,21 @@ void hml_socket_bind(HmlValue socket_val, HmlValue address, HmlValue port) {
         if (bind(sock->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
             hml_runtime_error("bind() failed: %s", hml_sock_strerror(hml_sock_errno()));
         }
+    } else if (sock->domain == AF_INET6) {
+        struct sockaddr_in6 addr6;
+        memset(&addr6, 0, sizeof(addr6));
+        addr6.sin6_family = AF_INET6;
+        addr6.sin6_port = htons(p);
+
+        if (strcmp(addr_str, "::") == 0 || strcmp(addr_str, "::0") == 0) {
+            addr6.sin6_addr = in6addr_any;
+        } else if (inet_pton(AF_INET6, addr_str, &addr6.sin6_addr) != 1) {
+            hml_runtime_error("Invalid IPv6 address: %s", addr_str);
+        }
+
+        if (bind(sock->fd, (struct sockaddr *)&addr6, sizeof(addr6)) < 0) {
+            hml_runtime_error("bind() failed: %s", hml_sock_strerror(hml_sock_errno()));
+        }
     } else {
         hml_runtime_error("Unsupported socket domain for bind()");
     }
@@ -228,6 +243,12 @@ HmlValue hml_socket_accept(HmlValue socket_val) {
             client_sock->address = hml_xstrdup("");
         }
         client_sock->port = 0;
+    } else if (sock->domain == AF_INET6) {
+        char addr_str[INET6_ADDRSTRLEN];
+        struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)&client_addr;
+        inet_ntop(AF_INET6, &addr6->sin6_addr, addr_str, sizeof(addr_str));
+        client_sock->address = hml_xstrdup(addr_str);
+        client_sock->port = ntohs(addr6->sin6_port);
     } else {
         char addr_str[INET_ADDRSTRLEN];
         struct sockaddr_in *addr4 = (struct sockaddr_in *)&client_addr;
@@ -438,17 +459,32 @@ HmlValue hml_socket_sendto(HmlValue socket_val, HmlValue address, HmlValue port,
             hml_runtime_error("Invalid IP address: %s", addr_str);
         }
 
-        sent = sendto(sock->fd, buf, len, 0,
-                (struct sockaddr *)&dest_addr, sizeof(dest_addr));
+        do {
+            sent = sendto(sock->fd, buf, len, 0,
+                    (struct sockaddr *)&dest_addr, sizeof(dest_addr));
+        } while (sent < 0 && hml_sock_errno() == HML_SOCK_EINTR);
+    } else if (sock->domain == AF_INET6) {
+        struct sockaddr_in6 dest_addr6;
+        memset(&dest_addr6, 0, sizeof(dest_addr6));
+        dest_addr6.sin6_family = AF_INET6;
+        dest_addr6.sin6_port = htons(p);
+
+        if (inet_pton(AF_INET6, addr_str, &dest_addr6.sin6_addr) != 1) {
+            hml_runtime_error("Invalid IPv6 address: %s", addr_str);
+        }
+
+        do {
+            sent = sendto(sock->fd, buf, len, 0,
+                    (struct sockaddr *)&dest_addr6, sizeof(dest_addr6));
+        } while (sent < 0 && hml_sock_errno() == HML_SOCK_EINTR);
     } else {
         hml_runtime_error("Unsupported socket domain for sendto()");
         return hml_val_i32(0);  // unreachable
     }
 
     if (sent < 0) {
-        fprintf(stderr, "Runtime error: Failed to sendto %s: %s\n",
+        hml_runtime_error("Failed to sendto %s: %s",
                 addr_str, hml_sock_strerror(hml_sock_errno()));
-        exit(1);
     }
 
     return hml_val_i32((int32_t)sent);
@@ -503,6 +539,10 @@ HmlValue hml_socket_recvfrom(HmlValue socket_val, HmlValue size) {
             addr_str[0] = '\0';
         }
         src_port = 0;
+    } else if (sock->domain == AF_INET6) {
+        struct sockaddr_in6 *addr6 = (struct sockaddr_in6 *)&src_addr;
+        inet_ntop(AF_INET6, &addr6->sin6_addr, addr_str, sizeof(addr_str));
+        src_port = ntohs(addr6->sin6_port);
     } else {
         struct sockaddr_in *addr4 = (struct sockaddr_in *)&src_addr;
         inet_ntop(AF_INET, &addr4->sin_addr, addr_str, sizeof(addr_str));
