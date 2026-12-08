@@ -761,6 +761,11 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
                 }
                 free(safe_param);
             }
+            if (func->as.function.rest_param) {
+                char *safe_rest = codegen_sanitize_ident(func->as.function.rest_param);
+                codegen_write(ctx, ", HmlValue %s", safe_rest);
+                free(safe_rest);
+            }
             codegen_write(ctx, ");\n");
 
             // Generate implementation with attributes
@@ -776,6 +781,11 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
                     codegen_write(ctx, ", HmlValue %s", safe_param);
                 }
                 free(safe_param);
+            }
+            if (func->as.function.rest_param) {
+                char *safe_rest = codegen_sanitize_ident(func->as.function.rest_param);
+                codegen_write(ctx, ", HmlValue %s", safe_rest);
+                free(safe_rest);
             }
             codegen_write(ctx, ") {\n");
             codegen_indent_inc(ctx);
@@ -1164,6 +1174,7 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                                 ExportedSymbol *exp = module_find_export(mod, import_name);
                                 int is_function = exp ? exp->is_function : 0;
                                 int num_params = exp ? exp->num_params : 0;
+                                int has_rest = exp ? exp->has_rest : 0;
                                 int is_extern = module_is_extern_fn(mod, import_name);
                                 // For re-exported symbols, the mangled name belongs to
                                 // a different module; extract the real prefix from it.
@@ -1182,7 +1193,7 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                                         }
                                     }
                                 }
-                                codegen_add_main_import(ctx, local_name, import_name, use_prefix, is_function, num_params, is_extern);
+                                codegen_add_main_import(ctx, local_name, import_name, use_prefix, is_function, num_params, is_extern, has_rest);
                             }
                         }
                     }

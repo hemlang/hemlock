@@ -77,7 +77,7 @@ CompiledModule* module_get_cached(CompilerModuleCache *cache, const char *absolu
     return (CompiledModule *)module_cache_map_get(&cache->cache_map, absolute_path);
 }
 
-void module_add_export(CompiledModule *module, const char *name, const char *mangled_name, int is_function, int num_params) {
+void module_add_export(CompiledModule *module, const char *name, const char *mangled_name, int is_function, int num_params, int has_rest) {
     if (module->num_exports >= module->export_capacity) {
         module->export_capacity = module->export_capacity == 0 ? 16 : module->export_capacity * 2;
         ExportedSymbol *new_exports = realloc(module->exports, sizeof(ExportedSymbol) * module->export_capacity);
@@ -106,6 +106,7 @@ void module_add_export(CompiledModule *module, const char *name, const char *man
     module->exports[module->num_exports].mangled_name = mangled_copy;
     module->exports[module->num_exports].is_function = is_function;
     module->exports[module->num_exports].num_params = num_params;
+    module->exports[module->num_exports].has_rest = has_rest;
     module->num_exports++;
 }
 
@@ -118,7 +119,7 @@ ExportedSymbol* module_find_export(CompiledModule *module, const char *name) {
     return NULL;
 }
 
-void module_add_import(CompiledModule *module, const char *local_name, const char *original_name, const char *module_prefix, int is_function, int num_params, int is_extern) {
+void module_add_import(CompiledModule *module, const char *local_name, const char *original_name, const char *module_prefix, int is_function, int num_params, int is_extern, int has_rest) {
     if (module->num_imports >= module->import_capacity) {
         module->import_capacity = module->import_capacity == 0 ? 16 : module->import_capacity * 2;
         ImportBinding *new_imports = realloc(module->imports, sizeof(ImportBinding) * module->import_capacity);
@@ -156,6 +157,7 @@ void module_add_import(CompiledModule *module, const char *local_name, const cha
     module->imports[module->num_imports].is_function = is_function;
     module->imports[module->num_imports].num_params = num_params;
     module->imports[module->num_imports].is_extern = is_extern;
+    module->imports[module->num_imports].has_rest = has_rest;
     module->num_imports++;
 }
 
@@ -325,7 +327,7 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                         // Track this as an import binding with original name, module prefix, and func info
                         int is_extern = module_is_extern_fn(imported, import_name);
                         module_add_import(module, bind_name, import_name, use_prefix,
-                                        exp->is_function, exp->num_params, is_extern);
+                                        exp->is_function, exp->num_params, is_extern, exp->has_rest);
                     }
                 }
             }
@@ -358,12 +360,14 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                 const char *name = NULL;
                 int is_function = 0;
                 int num_params = 0;
+                int has_rest = 0;
                 if (decl->type == STMT_LET) {
                     name = decl->as.let.name;
                     // Check if value is a function expression
                     if (decl->as.let.value && decl->as.let.value->type == EXPR_FUNCTION) {
                         is_function = 1;
                         num_params = decl->as.let.value->as.function.num_params;
+                        has_rest = decl->as.let.value->as.function.rest_param != NULL;
                     }
                 } else if (decl->type == STMT_CONST) {
                     name = decl->as.const_stmt.name;
@@ -371,6 +375,7 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                     if (decl->as.const_stmt.value && decl->as.const_stmt.value->type == EXPR_FUNCTION) {
                         is_function = 1;
                         num_params = decl->as.const_stmt.value->as.function.num_params;
+                        has_rest = decl->as.const_stmt.value->as.function.rest_param != NULL;
                     }
                 } else if (decl->type == STMT_EXTERN_FN) {
                     name = decl->as.extern_fn.function_name;
@@ -380,7 +385,7 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                 if (name) {
                     char mangled[CODEGEN_MANGLED_NAME_SIZE];
                     snprintf(mangled, sizeof(mangled), "%s%s", module->module_prefix, name);
-                    module_add_export(module, name, mangled, is_function, num_params);
+                    module_add_export(module, name, mangled, is_function, num_params, has_rest);
                 }
             } else if (stmt->as.export_stmt.is_reexport) {
                 // Re-export: export { X } from "./other.hml"
@@ -401,7 +406,7 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                         if (src_exp) {
                             // Re-export using the source module's mangled name directly
                             module_add_export(module, export_name, src_exp->mangled_name,
-                                            src_exp->is_function, src_exp->num_params);
+                                            src_exp->is_function, src_exp->num_params, src_exp->has_rest);
                         } else {
                             fprintf(stderr, "error: '%s' is not exported from re-export source '%s'\n",
                                     name, reexport_path);
@@ -418,18 +423,21 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                     // Look for the declaration to determine if it's a function
                     int is_function = 0;
                     int num_params = 0;
+                    int has_rest = 0;
                     for (int k = 0; k < module->num_statements; k++) {
                         Stmt *s = module->statements[k];
                         if (s->type == STMT_LET && strcmp(s->as.let.name, name) == 0) {
                             if (s->as.let.value && s->as.let.value->type == EXPR_FUNCTION) {
                                 is_function = 1;
                                 num_params = s->as.let.value->as.function.num_params;
+                                has_rest = s->as.let.value->as.function.rest_param != NULL;
                             }
                             break;
                         } else if (s->type == STMT_CONST && strcmp(s->as.const_stmt.name, name) == 0) {
                             if (s->as.const_stmt.value && s->as.const_stmt.value->type == EXPR_FUNCTION) {
                                 is_function = 1;
                                 num_params = s->as.const_stmt.value->as.function.num_params;
+                                has_rest = s->as.const_stmt.value->as.function.rest_param != NULL;
                             }
                             break;
                         }
@@ -437,7 +445,7 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
 
                     char mangled[CODEGEN_MANGLED_NAME_SIZE];
                     snprintf(mangled, sizeof(mangled), "%s%s", module->module_prefix, name);
-                    module_add_export(module, export_name, mangled, is_function, num_params);
+                    module_add_export(module, export_name, mangled, is_function, num_params, has_rest);
                 }
             }
         }
@@ -455,7 +463,8 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                 char mangled[CODEGEN_MANGLED_NAME_SIZE];
                 snprintf(mangled, sizeof(mangled), "%s%s", module->module_prefix, name);
                 int num_params = stmt->as.let.value->as.function.num_params;
-                module_add_export(module, name, mangled, 1, num_params);
+                int has_rest = stmt->as.let.value->as.function.rest_param != NULL;
+                module_add_export(module, name, mangled, 1, num_params, has_rest);
             }
         } else if (stmt->type == STMT_CONST && stmt->as.const_stmt.value &&
                    stmt->as.const_stmt.value->type == EXPR_FUNCTION) {
@@ -465,7 +474,8 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
                 char mangled[CODEGEN_MANGLED_NAME_SIZE];
                 snprintf(mangled, sizeof(mangled), "%s%s", module->module_prefix, name);
                 int num_params = stmt->as.const_stmt.value->as.function.num_params;
-                module_add_export(module, name, mangled, 1, num_params);
+                int has_rest = stmt->as.const_stmt.value->as.function.rest_param != NULL;
+                module_add_export(module, name, mangled, 1, num_params, has_rest);
             }
         }
     }

@@ -1,6 +1,7 @@
 // Test library for FFI struct support
 // Compile: gcc -shared -fPIC -o libffi_struct_test.so ffi_struct_test.c
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
@@ -63,4 +64,13 @@ int64_t sum_int_sizes(IntSizes s) {
 IntSizes make_int_sizes(int8_t a, int16_t b, int32_t c, int64_t d) {
     IntSizes s = { a, b, c, d };
     return s;
+}
+
+// Boolean FFI helpers
+bool is_positive(int32_t x) {
+    return x > 0;
+}
+
+bool xor_bool(bool a, bool b) {
+    return a != b;
 }

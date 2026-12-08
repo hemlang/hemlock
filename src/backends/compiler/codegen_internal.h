@@ -215,7 +215,7 @@ void codegen_format_i64(char *buf, size_t size, int64_t value);
 // Main file import tracking
 void codegen_add_main_import(CodegenContext *ctx, const char *local_name,
                              const char *original_name, const char *module_prefix,
-                             int is_function, int num_params, int is_extern);
+                             int is_function, int num_params, int is_extern, int has_rest);
 ImportBinding* codegen_find_main_import(CodegenContext *ctx, const char *name);
 
 // ========== SHARED ENVIRONMENT SUPPORT ==========
@@ -248,7 +248,7 @@ ImportBinding* module_find_import(CompiledModule *module, const char *name);
 // Add an import to a module
 void module_add_import(CompiledModule *module, const char *local_name,
                        const char *original_name, const char *module_prefix,
-                       int is_function, int num_params, int is_extern);
+                       int is_function, int num_params, int is_extern, int has_rest);
 
 // Check if a name is an extern function in the given module
 int module_is_extern_fn(CompiledModule *module, const char *name);

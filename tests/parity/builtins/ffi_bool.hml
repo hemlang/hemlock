@@ -1,0 +1,16 @@
+// Regression test: FFI bool argument and return type parity
+
+import "stdlib/c/libffi_struct_test.so";
+
+extern fn is_positive(x: i32): bool;
+extern fn xor_bool(a: bool, b: bool): bool;
+
+print(is_positive(5));
+print(is_positive(0));
+print(is_positive(-3));
+print(typeof(is_positive(1)));
+
+print(xor_bool(true, false));
+print(xor_bool(true, true));
+print(xor_bool(false, false));
+print(xor_bool(false, true));

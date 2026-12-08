@@ -290,9 +290,14 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
             }
 
             // OPTIMIZATION: Detect pattern "x = x + y" for in-place string append
-            // This turns O(n²) repeated string concatenation into O(n) amortized
+            // This turns O(n²) repeated string concatenation into O(n) amortized.
+            // Skip for ref params and closure-captured variables (which must stay
+            // synchronized with _closure_env / shared_env).
             Expr *val_expr = expr->as.assign.value;
-            if (val_expr->type == EXPR_BINARY && val_expr->as.binary.op == OP_ADD) {
+            if (val_expr->type == EXPR_BINARY && val_expr->as.binary.op == OP_ADD &&
+                !codegen_is_ref_param(ctx, expr->as.assign.name) &&
+                codegen_current_closure_env_index(ctx, expr->as.assign.name) < 0 &&
+                codegen_captured_var_env_index(ctx, expr->as.assign.name) < 0) {
                 Expr *left = val_expr->as.binary.left;
                 Expr *right = val_expr->as.binary.right;
 
@@ -388,15 +393,10 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
 
             // If we're inside a closure and this is a captured variable,
             // update the closure environment so the change is visible to other closures
-            if (ctx->current_closure && ctx->current_closure->num_captured > 0) {
-                for (int i = 0; i < ctx->current_closure->num_captured; i++) {
-                    if (strcmp(ctx->current_closure->captured_vars[i], expr->as.assign.name) == 0) {
-                        // Use shared_env_indices if using shared environment, otherwise use local index
-                        int env_index = ctx->current_closure->shared_env_indices ?
-                                       ctx->current_closure->shared_env_indices[i] : i;
-                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var_name);
-                        break;
-                    }
+            {
+                int env_index = codegen_current_closure_env_index(ctx, expr->as.assign.name);
+                if (env_index >= 0) {
+                    codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var_name);
                 }
             }
             // Mirror writes to captured locals into the shared environment
@@ -713,7 +713,24 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "} else if (%s.type == HML_VAL_STRING) {", obj);
                 codegen_indent_inc(ctx);
-                if (string_lvalue) {
+                if (string_lvalue && string_lvalue[0] == '&') {
+                    const char *target_name = expr->as.index_assign.object->as.ident.name;
+                    const char *c_name = string_lvalue + 1;
+                    int env_index = codegen_current_closure_env_index(ctx, target_name);
+                    int shared_idx = (env_index < 0) ? codegen_captured_var_env_index(ctx, target_name) : -1;
+                    if (env_index >= 0) {
+                        codegen_writeln(ctx, "hml_string_index_assign_var(&%s, %s, %s);", obj, idx, value);
+                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, obj);
+                    } else if (shared_idx >= 0) {
+                        codegen_writeln(ctx, "hml_string_index_assign_var(&%s, %s, %s);", obj, idx, value);
+                        codegen_writeln(ctx, "hml_release(&%s);", c_name);
+                        codegen_writeln(ctx, "%s = %s;", c_name, obj);
+                        codegen_writeln(ctx, "hml_retain_if_needed(&%s);", c_name);
+                        codegen_sync_captured_var(ctx, target_name, c_name);
+                    } else {
+                        codegen_writeln(ctx, "hml_string_index_assign_var(%s, %s, %s);", string_lvalue, idx, value);
+                    }
+                } else if (string_lvalue) {
                     codegen_writeln(ctx, "hml_string_index_assign_var(%s, %s, %s);", string_lvalue, idx, value);
                 } else {
                     codegen_writeln(ctx, "hml_string_index_assign(%s, %s, %s);", obj, idx, value);
@@ -740,7 +757,24 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "} else if (%s.type == HML_VAL_STRING) {", obj);
                 codegen_indent_inc(ctx);
-                if (string_lvalue) {
+                if (string_lvalue && string_lvalue[0] == '&') {
+                    const char *target_name = expr->as.index_assign.object->as.ident.name;
+                    const char *c_name = string_lvalue + 1;
+                    int env_index = codegen_current_closure_env_index(ctx, target_name);
+                    int shared_idx = (env_index < 0) ? codegen_captured_var_env_index(ctx, target_name) : -1;
+                    if (env_index >= 0) {
+                        codegen_writeln(ctx, "hml_string_index_assign_var(&%s, %s, %s);", obj, idx, value);
+                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, obj);
+                    } else if (shared_idx >= 0) {
+                        codegen_writeln(ctx, "hml_string_index_assign_var(&%s, %s, %s);", obj, idx, value);
+                        codegen_writeln(ctx, "hml_release(&%s);", c_name);
+                        codegen_writeln(ctx, "%s = %s;", c_name, obj);
+                        codegen_writeln(ctx, "hml_retain_if_needed(&%s);", c_name);
+                        codegen_sync_captured_var(ctx, target_name, c_name);
+                    } else {
+                        codegen_writeln(ctx, "hml_string_index_assign_var(%s, %s, %s);", string_lvalue, idx, value);
+                    }
+                } else if (string_lvalue) {
                     codegen_writeln(ctx, "hml_string_index_assign_var(%s, %s, %s);", string_lvalue, idx, value);
                 } else {
                     codegen_writeln(ctx, "hml_string_index_assign(%s, %s, %s);", obj, idx, value);
@@ -766,24 +800,6 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 codegen_writeln(ctx, "hml_object_set_field_coerce(%s, %s, %s);", obj, idx, value);
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "}");
-            }
-            // If the target variable was copy-on-written (pooled string) and
-            // is captured by closures, propagate the rebound value to the
-            // shared environment, mirroring EXPR_ASSIGN.
-            if (string_lvalue && string_lvalue[0] == '&') {
-                const char *target_name = expr->as.index_assign.object->as.ident.name;
-                const char *c_name = string_lvalue + 1;  // skip '&'
-                if (ctx->current_closure && ctx->current_closure->num_captured > 0) {
-                    for (int i = 0; i < ctx->current_closure->num_captured; i++) {
-                        if (strcmp(ctx->current_closure->captured_vars[i], target_name) == 0) {
-                            int env_index = ctx->current_closure->shared_env_indices ?
-                                           ctx->current_closure->shared_env_indices[i] : i;
-                            codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, c_name);
-                            break;
-                        }
-                    }
-                }
-                codegen_sync_captured_var(ctx, target_name, c_name);
             }
             free(string_lvalue);
 
@@ -1123,27 +1139,30 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                         }
                     }
                 }
-                // Refresh the local from the shared environment first - a
-                // closure may have modified this captured variable
+                // Refresh the local from the shared/closure environment first - a
+                // sibling closure may have modified this captured variable
                 {
                     int cap_idx = codegen_captured_var_env_index(ctx, raw_var);
                     if (cap_idx >= 0) {
                         codegen_writeln(ctx, "hml_release(&%s);", var);
                         codegen_writeln(ctx, "%s = hml_closure_env_get(%s, %d);",
                                       var, ctx->shared_env_name, cap_idx);
+                    } else {
+                        int closure_idx = codegen_current_closure_env_index(ctx, raw_var);
+                        if (closure_idx >= 0) {
+                            codegen_writeln(ctx, "hml_release(&%s);", var);
+                            codegen_writeln(ctx, "%s = hml_closure_env_get(_closure_env, %d);",
+                                          var, closure_idx);
+                        }
                     }
                 }
                 // Fast path for i32, fallback to generic binary_op
                 codegen_writeln(ctx, "%s = %s.type == HML_VAL_I32 ? hml_i32_inc(%s) : hml_value_inc(%s);", var, var, var, var);
                 // If captured variable, update closure environment
-                if (ctx->current_closure && ctx->current_closure->num_captured > 0) {
-                    for (int i = 0; i < ctx->current_closure->num_captured; i++) {
-                        if (strcmp(ctx->current_closure->captured_vars[i], raw_var) == 0) {
-                            int env_index = ctx->current_closure->shared_env_indices ?
-                                           ctx->current_closure->shared_env_indices[i] : i;
-                            codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
-                            break;
-                        }
+                {
+                    int env_index = codegen_current_closure_env_index(ctx, raw_var);
+                    if (env_index >= 0) {
+                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
                     }
                 }
                 codegen_sync_captured_var(ctx, raw_var, var);
@@ -1222,27 +1241,30 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                         }
                     }
                 }
-                // Refresh the local from the shared environment first - a
-                // closure may have modified this captured variable
+                // Refresh the local from the shared/closure environment first - a
+                // sibling closure may have modified this captured variable
                 {
                     int cap_idx = codegen_captured_var_env_index(ctx, raw_var);
                     if (cap_idx >= 0) {
                         codegen_writeln(ctx, "hml_release(&%s);", var);
                         codegen_writeln(ctx, "%s = hml_closure_env_get(%s, %d);",
                                       var, ctx->shared_env_name, cap_idx);
+                    } else {
+                        int closure_idx = codegen_current_closure_env_index(ctx, raw_var);
+                        if (closure_idx >= 0) {
+                            codegen_writeln(ctx, "hml_release(&%s);", var);
+                            codegen_writeln(ctx, "%s = hml_closure_env_get(_closure_env, %d);",
+                                          var, closure_idx);
+                        }
                     }
                 }
                 // Fast path for i32, fallback to generic binary_op
                 codegen_writeln(ctx, "%s = %s.type == HML_VAL_I32 ? hml_i32_dec(%s) : hml_value_dec(%s);", var, var, var, var);
                 // If captured variable, update closure environment
-                if (ctx->current_closure && ctx->current_closure->num_captured > 0) {
-                    for (int i = 0; i < ctx->current_closure->num_captured; i++) {
-                        if (strcmp(ctx->current_closure->captured_vars[i], raw_var) == 0) {
-                            int env_index = ctx->current_closure->shared_env_indices ?
-                                           ctx->current_closure->shared_env_indices[i] : i;
-                            codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
-                            break;
-                        }
+                {
+                    int env_index = codegen_current_closure_env_index(ctx, raw_var);
+                    if (env_index >= 0) {
+                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
                     }
                 }
                 codegen_sync_captured_var(ctx, raw_var, var);
@@ -1322,29 +1344,32 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                         }
                     }
                 }
-                codegen_writeln(ctx, "HmlValue %s = %s;", result, var);
-                codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
-                // Refresh the local from the shared environment first - a
-                // closure may have modified this captured variable
+                // Refresh the local from the shared/closure environment BEFORE
+                // capturing the old value - a sibling closure may have modified it
                 {
                     int cap_idx = codegen_captured_var_env_index(ctx, raw_var);
                     if (cap_idx >= 0) {
                         codegen_writeln(ctx, "hml_release(&%s);", var);
                         codegen_writeln(ctx, "%s = hml_closure_env_get(%s, %d);",
                                       var, ctx->shared_env_name, cap_idx);
+                    } else {
+                        int closure_idx = codegen_current_closure_env_index(ctx, raw_var);
+                        if (closure_idx >= 0) {
+                            codegen_writeln(ctx, "hml_release(&%s);", var);
+                            codegen_writeln(ctx, "%s = hml_closure_env_get(_closure_env, %d);",
+                                          var, closure_idx);
+                        }
                     }
                 }
+                codegen_writeln(ctx, "HmlValue %s = %s;", result, var);
+                codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
                 // Fast path for i32, fallback to generic binary_op
                 codegen_writeln(ctx, "%s = %s.type == HML_VAL_I32 ? hml_i32_inc(%s) : hml_value_inc(%s);", var, var, var, var);
                 // If captured variable, update closure environment
-                if (ctx->current_closure && ctx->current_closure->num_captured > 0) {
-                    for (int i = 0; i < ctx->current_closure->num_captured; i++) {
-                        if (strcmp(ctx->current_closure->captured_vars[i], raw_var) == 0) {
-                            int env_index = ctx->current_closure->shared_env_indices ?
-                                           ctx->current_closure->shared_env_indices[i] : i;
-                            codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
-                            break;
-                        }
+                {
+                    int env_index = codegen_current_closure_env_index(ctx, raw_var);
+                    if (env_index >= 0) {
+                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
                     }
                 }
                 codegen_sync_captured_var(ctx, raw_var, var);
@@ -1421,29 +1446,32 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                         }
                     }
                 }
-                codegen_writeln(ctx, "HmlValue %s = %s;", result, var);
-                codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
-                // Refresh the local from the shared environment first - a
-                // closure may have modified this captured variable
+                // Refresh the local from the shared/closure environment BEFORE
+                // capturing the old value - a sibling closure may have modified it
                 {
                     int cap_idx = codegen_captured_var_env_index(ctx, raw_var);
                     if (cap_idx >= 0) {
                         codegen_writeln(ctx, "hml_release(&%s);", var);
                         codegen_writeln(ctx, "%s = hml_closure_env_get(%s, %d);",
                                       var, ctx->shared_env_name, cap_idx);
+                    } else {
+                        int closure_idx = codegen_current_closure_env_index(ctx, raw_var);
+                        if (closure_idx >= 0) {
+                            codegen_writeln(ctx, "hml_release(&%s);", var);
+                            codegen_writeln(ctx, "%s = hml_closure_env_get(_closure_env, %d);",
+                                          var, closure_idx);
+                        }
                     }
                 }
+                codegen_writeln(ctx, "HmlValue %s = %s;", result, var);
+                codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
                 // Fast path for i32, fallback to generic binary_op
                 codegen_writeln(ctx, "%s = %s.type == HML_VAL_I32 ? hml_i32_dec(%s) : hml_value_dec(%s);", var, var, var, var);
                 // If captured variable, update closure environment
-                if (ctx->current_closure && ctx->current_closure->num_captured > 0) {
-                    for (int i = 0; i < ctx->current_closure->num_captured; i++) {
-                        if (strcmp(ctx->current_closure->captured_vars[i], raw_var) == 0) {
-                            int env_index = ctx->current_closure->shared_env_indices ?
-                                           ctx->current_closure->shared_env_indices[i] : i;
-                            codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
-                            break;
-                        }
+                {
+                    int env_index = codegen_current_closure_env_index(ctx, raw_var);
+                    if (env_index >= 0) {
+                        codegen_writeln(ctx, "hml_closure_env_set(_closure_env, %d, %s);", env_index, var);
                     }
                 }
                 codegen_sync_captured_var(ctx, raw_var, var);

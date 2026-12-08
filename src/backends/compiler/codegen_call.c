@@ -3521,9 +3521,13 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
             }
             // It's a true local function variable (not a main func) - call through hml_call_function
             // Fall through to generic handling
-        } else if (import_binding && !import_binding->is_function) {
-            // Imported variable that holds a function value (e.g., export let sleep = __sleep)
-            // Fall through to generic call path - will use hml_call_function on the variable
+        } else if (import_binding && (!import_binding->is_function || import_binding->has_rest)) {
+            // Imported variable holding a function value (e.g., export let sleep = __sleep)
+            // or imported variadic function: fall through to generic call path (hml_call_function)
+        } else if (!import_binding && ctx->current_module &&
+                   module_find_export(ctx->current_module, call_name) &&
+                   module_find_export(ctx->current_module, call_name)->has_rest) {
+            // Intra-module variadic function: fall through to hml_call_function to pack rest args
         } else if (expr->as.call.arg_names != NULL) {
             // Named arguments used - fall through to generic call path for runtime reordering
         } else {

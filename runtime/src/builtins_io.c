@@ -312,14 +312,27 @@ HmlValue hml_file_seek(HmlValue file, HmlValue position) {
         hml_throw(hml_val_string(_err_buf));
     }
 
-    long pos = 0;
-    if (position.type == HML_VAL_I32) {
-        pos = position.as.as_i32;
-    } else if (position.type == HML_VAL_I64) {
-        pos = (long)position.as.as_i64;
+    switch (position.type) {
+        case HML_VAL_I8:
+        case HML_VAL_I16:
+        case HML_VAL_I32:
+        case HML_VAL_I64:
+        case HML_VAL_U8:
+        case HML_VAL_U16:
+        case HML_VAL_U32:
+        case HML_VAL_U64:
+            break;
+        default:
+            hml_throw(hml_val_string("seek() expects 1 integer argument (position)"));
     }
 
-    fseek((FILE*)fh->fp, pos, SEEK_SET);
+    long pos = (long)hml_to_i64(position);
+    if (fseek((FILE*)fh->fp, pos, SEEK_SET) != 0) {
+        char _err_buf[512];
+        snprintf(_err_buf, sizeof(_err_buf), "Seek error on file '%s': %s",
+                fh->path, strerror(errno));
+        hml_throw(hml_val_string(_err_buf));
+    }
     return hml_val_i32((int32_t)ftell((FILE*)fh->fp));
 }
 
@@ -1247,8 +1260,7 @@ HmlValue hml_file_stat(HmlValue path) {
 
 HmlValue hml_make_dir(HmlValue path, HmlValue mode) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
-        fprintf(stderr, "Error: make_dir() requires a string path\n");
-        exit(1);
+        hml_runtime_error("make_dir() requires a string path");
     }
 
     // SANDBOX: Check file write permission
@@ -1264,17 +1276,15 @@ HmlValue hml_make_dir(HmlValue path, HmlValue mode) {
     }
 
     if (hml_mkdir(path.as.as_string->data, dir_mode) != 0) {
-        fprintf(stderr, "Error: Failed to create directory '%s': %s\n",
+        hml_runtime_error("Failed to create directory '%s': %s",
             path.as.as_string->data, strerror(errno));
-        exit(1);
     }
     return hml_val_null();
 }
 
 HmlValue hml_remove_dir(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
-        fprintf(stderr, "Error: remove_dir() requires a string path\n");
-        exit(1);
+        hml_runtime_error("remove_dir() requires a string path");
     }
 
     // SANDBOX: Check file write permission
@@ -1283,17 +1293,15 @@ HmlValue hml_remove_dir(HmlValue path) {
     }
 
     if (rmdir(path.as.as_string->data) != 0) {
-        fprintf(stderr, "Error: Failed to remove directory '%s': %s\n",
+        hml_runtime_error("Failed to remove directory '%s': %s",
             path.as.as_string->data, strerror(errno));
-        exit(1);
     }
     return hml_val_null();
 }
 
 HmlValue hml_list_dir(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
-        fprintf(stderr, "Error: list_dir() requires a string path\n");
-        exit(1);
+        hml_runtime_error("list_dir() requires a string path");
     }
 
     // SANDBOX: Check directory read permission
@@ -1303,9 +1311,8 @@ HmlValue hml_list_dir(HmlValue path) {
 
     DIR *dir = opendir(path.as.as_string->data);
     if (!dir) {
-        fprintf(stderr, "Error: Failed to open directory '%s': %s\n",
+        hml_runtime_error("Failed to open directory '%s': %s",
             path.as.as_string->data, strerror(errno));
-        exit(1);
     }
 
     HmlValue arr = hml_val_array();
@@ -1325,16 +1332,14 @@ HmlValue hml_list_dir(HmlValue path) {
 HmlValue hml_cwd(void) {
     char buffer[PATH_MAX];
     if (getcwd(buffer, sizeof(buffer)) == NULL) {
-        fprintf(stderr, "Error: Failed to get current directory: %s\n", strerror(errno));
-        exit(1);
+        hml_runtime_error("Failed to get current directory: %s", strerror(errno));
     }
     return hml_val_string(buffer);
 }
 
 HmlValue hml_chdir(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
-        fprintf(stderr, "Error: chdir() requires a string path\n");
-        exit(1);
+        hml_runtime_error("chdir() requires a string path");
     }
 
     // SANDBOX: Check directory access permission
@@ -1343,17 +1348,15 @@ HmlValue hml_chdir(HmlValue path) {
     }
 
     if (chdir(path.as.as_string->data) != 0) {
-        fprintf(stderr, "Error: Failed to change directory to '%s': %s\n",
+        hml_runtime_error("Failed to change directory to '%s': %s",
             path.as.as_string->data, strerror(errno));
-        exit(1);
     }
     return hml_val_null();
 }
 
 HmlValue hml_absolute_path(HmlValue path) {
     if (path.type != HML_VAL_STRING || !path.as.as_string) {
-        fprintf(stderr, "Error: absolute_path() requires a string path\n");
-        exit(1);
+        hml_runtime_error("absolute_path() requires a string path");
     }
 
     char buffer[PATH_MAX];
@@ -1362,9 +1365,8 @@ HmlValue hml_absolute_path(HmlValue path) {
 #else
     if (realpath(path.as.as_string->data, buffer) == NULL) {
 #endif
-        fprintf(stderr, "Error: Failed to resolve path '%s': %s\n",
+        hml_runtime_error("Failed to resolve path '%s': %s",
             path.as.as_string->data, strerror(errno));
-        exit(1);
     }
     return hml_val_string(buffer);
 }

@@ -1544,7 +1544,7 @@ int codegen_is_main_func_inlinable(CodegenContext *ctx, const char *name) {
 }
 
 // Main file import tracking (for function call resolution)
-void codegen_add_main_import(CodegenContext *ctx, const char *local_name, const char *original_name, const char *module_prefix, int is_function, int num_params, int is_extern) {
+void codegen_add_main_import(CodegenContext *ctx, const char *local_name, const char *original_name, const char *module_prefix, int is_function, int num_params, int is_extern, int has_rest) {
     if (ctx->num_main_imports >= ctx->main_imports_capacity) {
         int new_cap = (ctx->main_imports_capacity == 0) ? 16 : ctx->main_imports_capacity * 2;
         ImportBinding *new_imports = realloc(ctx->main_imports, new_cap * sizeof(ImportBinding));
@@ -1562,6 +1562,7 @@ void codegen_add_main_import(CodegenContext *ctx, const char *local_name, const 
     binding->is_function = is_function;
     binding->num_params = num_params;
     binding->is_extern = is_extern;
+    binding->has_rest = has_rest;
 }
 
 ImportBinding* codegen_find_main_import(CodegenContext *ctx, const char *name) {
@@ -1883,11 +1884,11 @@ void codegen_defer_clear(CodegenContext *ctx) {
  *   let y = 1; let f = fn() { return y; }; y = 99; f()  must return 99.
  */
 // A captured variable participates in shared-env reads/writes only when its
-// C storage is a bare function-local (not a _main_ global, module symbol, or
-// ref param pointer).
+// C storage is a bare function-local (not a _main_ global, module symbol,
+// shadow var like catch(e) / inlined param, or ref param pointer).
 static int captured_var_is_bare_local(CodegenContext *ctx, const char *hml_name) {
     if (codegen_is_ref_param(ctx, hml_name)) return 0;
-    if (codegen_is_shadow(ctx, hml_name)) return 1;
+    if (codegen_is_shadow(ctx, hml_name)) return 0;
     if (ctx->current_scope && scope_is_defined(ctx->current_scope, hml_name)) return 1;
     return codegen_is_local(ctx, hml_name) && !codegen_is_main_var(ctx, hml_name);
 }
@@ -1906,6 +1907,38 @@ int codegen_captured_var_env_index(CodegenContext *ctx, const char *hml_name) {
     if (!ctx->shared_env_name || !ctx->in_function) return -1;
     if (!captured_var_is_bare_local(ctx, hml_name)) return -1;
     return shared_env_get_index(ctx, hml_name);
+}
+
+// Returns the `_closure_env` index if reads/writes of `hml_name` inside the
+// current closure refer to one of its captured variables (and are not shadowed
+// by a parameter, catch/inline shadow, block-scoped local, body local, or import).
+int codegen_current_closure_env_index(CodegenContext *ctx, const char *hml_name) {
+    if (!ctx->current_closure || ctx->current_closure->num_captured == 0) return -1;
+    if (codegen_is_func_param(ctx, hml_name)) return -1;
+    if (codegen_is_shadow(ctx, hml_name)) return -1;
+    if (ctx->current_scope && scope_is_defined(ctx->current_scope, hml_name)) return -1;
+    // Check if shadowed by a body-level local declared inside this closure
+    int last_local = -1;
+    for (int i = 0; i < ctx->num_locals; i++) {
+        if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], hml_name) == 0) {
+            last_local = i;
+        }
+    }
+    if (last_local >= ctx->locals_body_start) return -1;
+    // Check if shadowed by an imported symbol
+    if (ctx->current_module) {
+        if (module_find_import(ctx->current_module, hml_name)) return -1;
+    } else {
+        if (codegen_find_main_import(ctx, hml_name)) return -1;
+    }
+    for (int i = 0; i < ctx->current_closure->num_captured; i++) {
+        if (strcmp(ctx->current_closure->captured_vars[i], hml_name) == 0) {
+            return ctx->current_closure->shared_env_indices
+                ? ctx->current_closure->shared_env_indices[i]
+                : i;
+        }
+    }
+    return -1;
 }
 
 // ========== DEFER FRAME SUPPORT ==========
@@ -2502,6 +2535,7 @@ const char* type_kind_to_ffi_type(TypeKind kind) {
         case TYPE_F64:    return "HML_FFI_F64";
         case TYPE_PTR:    return "HML_FFI_PTR";
         case TYPE_RUNE:   return "HML_FFI_U32";  // rune is a 32-bit Unicode codepoint
+        case TYPE_BOOL:   return "HML_FFI_BOOL";
         case TYPE_STRING: return "HML_FFI_STRING";
         case TYPE_VOID:   return "HML_FFI_VOID";
         case TYPE_CUSTOM_OBJECT: return "HML_FFI_STRUCT";

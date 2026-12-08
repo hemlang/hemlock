@@ -311,6 +311,7 @@ static ffi_type* hml_ffi_type_to_ffi(HmlFFIType type) {
         case HML_FFI_F64:    return &ffi_type_double;
         case HML_FFI_PTR:    return &ffi_type_pointer;
         case HML_FFI_STRING: return &ffi_type_pointer;
+        case HML_FFI_BOOL:   return &ffi_type_uint8;
         default:
             hml_runtime_error("Unknown FFI type: %d", type);
     }
@@ -340,6 +341,9 @@ static void hml_value_to_ffi(HmlValue val, HmlFFIType type, void *out) {
             else
                 *(char**)out = NULL;
             break;
+        case HML_FFI_BOOL:
+            *(uint8_t*)out = hml_to_bool(val) ? 1 : 0;
+            break;
         default:
             hml_runtime_error("Cannot convert to FFI type: %d", type);
     }
@@ -359,6 +363,7 @@ static HmlValue hml_ffi_to_value(void *result, HmlFFIType type) {
         case HML_FFI_U64:    return hml_val_u64(*(uint64_t*)result);
         case HML_FFI_F32:    return hml_val_f32(*(float*)result);
         case HML_FFI_F64:    return hml_val_f64(*(double*)result);
+        case HML_FFI_BOOL:   return hml_val_bool(*(uint8_t*)result != 0);
         case HML_FFI_PTR:    return hml_val_ptr(*(void**)result);
         case HML_FFI_STRING: {
             char *s = *(char**)result;
@@ -464,6 +469,7 @@ static ffi_type* hml_ffi_type_to_ffi_internal(HmlFFIType type) {
         case HML_FFI_F64:    return &ffi_type_double;
         case HML_FFI_PTR:    return &ffi_type_pointer;
         case HML_FFI_STRING: return &ffi_type_pointer;
+        case HML_FFI_BOOL:   return &ffi_type_uint8;
         default:             return &ffi_type_void;
     }
 }
@@ -483,6 +489,7 @@ static size_t hml_ffi_type_size_internal(HmlFFIType type) {
         case HML_FFI_F64:    return sizeof(double);
         case HML_FFI_PTR:    return sizeof(void*);
         case HML_FFI_STRING: return sizeof(char*);
+        case HML_FFI_BOOL:   return sizeof(uint8_t);
         default:             return 0;
     }
 }
@@ -660,6 +667,9 @@ void* hml_ffi_object_to_struct(HmlValue obj, HmlFFIStructType *struct_type) {
             case HML_FFI_U8:
                 *(uint8_t*)field_ptr = (uint8_t)hml_to_i32(field_val);
                 break;
+            case HML_FFI_BOOL:
+                *(uint8_t*)field_ptr = hml_to_bool(field_val) ? 1 : 0;
+                break;
             case HML_FFI_U16:
                 { uint16_t stored = (uint16_t)hml_to_i32(field_val); memcpy(field_ptr, &stored, sizeof(stored)); }
                 break;
@@ -723,6 +733,9 @@ HmlValue hml_ffi_struct_to_object(void *struct_ptr, HmlFFIStructType *struct_typ
                 break;
             case HML_FFI_U8:
                 field_val = hml_val_u8(*(uint8_t*)field_ptr);
+                break;
+            case HML_FFI_BOOL:
+                field_val = hml_val_bool(*(uint8_t*)field_ptr != 0);
                 break;
             case HML_FFI_U16:
                 { uint16_t loaded; memcpy(&loaded, field_ptr, sizeof(loaded)); field_val = hml_val_u16(loaded); }
@@ -985,6 +998,7 @@ static HmlValue hml_ffi_ptr_to_value(void *ptr, HmlFFIType type) {
         case HML_FFI_F64:    return hml_val_f64(*(double*)ptr);
         case HML_FFI_PTR:    return hml_val_ptr(*(void**)ptr);
         case HML_FFI_STRING: return hml_val_string(*(char**)ptr);
+        case HML_FFI_BOOL:   return hml_val_bool(*(uint8_t*)ptr != 0);
         default:             return hml_val_null();
     }
 }
@@ -1030,6 +1044,9 @@ static void hml_value_to_ffi_storage(HmlValue val, HmlFFIType type, void *storag
         case HML_FFI_STRING:
             *(char**)storage = (val.type == HML_VAL_STRING && val.as.as_string)
                               ? val.as.as_string->data : NULL;
+            break;
+        case HML_FFI_BOOL:
+            *(uint8_t*)storage = hml_to_bool(val) ? 1 : 0;
             break;
         case HML_FFI_STRUCT:
             // Struct types are not supported as callback return values
@@ -1276,6 +1293,7 @@ static HmlFFIType hml_string_to_ffi_type(const char *name) {
     if (strcmp(name, "f64") == 0 || strcmp(name, "number") == 0) return HML_FFI_F64;
     if (strcmp(name, "ptr") == 0) return HML_FFI_PTR;
     if (strcmp(name, "string") == 0) return HML_FFI_STRING;
+    if (strcmp(name, "bool") == 0) return HML_FFI_BOOL;
     return HML_FFI_I32; // Default
 }
 

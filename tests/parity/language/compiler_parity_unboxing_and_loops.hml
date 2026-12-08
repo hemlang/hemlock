@@ -1,0 +1,52 @@
+// Regression test: loop unboxing isolation, inferred-let type-changing
+// reassignments, and bool vs numeric equality parity.
+
+// 1. Sibling for-loops sharing the same counter name where the 2nd has a
+//    non-standard increment (function call) and throws inside the loop body.
+fn next_i(n) {
+    return n + 1;
+}
+
+let s1 = 0;
+for (let i = 0; i < 5; i++) {
+    s1 = s1 + i;
+}
+print(s1);
+
+let caught = 0;
+for (let i = 0; i < 5; i = next_i(i)) {
+    try {
+        if (i % 2 == 0) {
+            throw "even";
+        }
+    } catch (e) {
+        caught = caught + 1;
+    }
+}
+print(caught);
+
+// 2. Untyped let initialized with int literal then reassigned with f64 / bool.
+let percent = 0;
+percent = 25 * 100 / 100;
+print(typeof(percent));
+print(percent);
+
+let x = 0;
+x = 1.5;
+print(typeof(x));
+print(x);
+
+// 3. Boolean vs numeric equality (unboxed and boxed)
+let one = 1;
+let zero = 0;
+let t = true;
+let f = false;
+print(1 == true);
+print(0 == false);
+print(1 != true);
+print(0 != false);
+print(one == t);
+print(zero == f);
+print(t == true);
+print(f == false);
+print(t != f);

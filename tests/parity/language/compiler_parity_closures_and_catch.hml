@@ -1,0 +1,113 @@
+// Regression test: sibling closures mutating shared captures,
+// postfix ++/-- live refresh, EXPR_INDEX_ASSIGN after sibling resize,
+// catch (e) shadow isolation, and captured string mutation.
+
+// 1. Sibling closures: resize replaces captured array, then caller writes items[idx] = val
+fn make_ring() {
+    let items = [null, null];
+    let cap = 2;
+    let count = 0;
+
+    let grow = fn() {
+        let next = [];
+        for (let i = 0; i < cap * 2; i++) {
+            next.push(null);
+        }
+        for (let i = 0; i < count; i++) {
+            next[i] = items[i];
+        }
+        items = next;
+        cap = cap * 2;
+    };
+
+    return {
+        push: fn(v) {
+            if (count == cap) {
+                grow();
+            }
+            items[count] = v;
+            count++;
+        },
+        get: fn(i) {
+            return items[i];
+        },
+        size: fn() {
+            return count;
+        }
+    };
+}
+
+let r = make_ring();
+r.push(10);
+r.push(20);
+r.push(30);
+r.push(40);
+r.push(50);
+print(r.size());
+print(r.get(0));
+print(r.get(2));
+print(r.get(4));
+
+// 2. Postfix ++ / -- returns live value after sibling mutation
+fn make_counter() {
+    let n = 0;
+    let bump_by = fn(k) { n = n + k; };
+    let post_inc = fn() {
+        bump_by(5);
+        return n++;
+    };
+    let post_dec = fn() {
+        bump_by(10);
+        return n--;
+    };
+    return { post_inc: post_inc, post_dec: post_dec, get: fn() { return n; } };
+}
+
+let c = make_counter();
+print(c.post_inc());
+print(c.get());
+print(c.post_dec());
+print(c.get());
+
+// 3. Closure with try/catch(e) inside function that also has outer `let e`
+fn catch_isolation() {
+    let e = "outer";
+    let read_outer = fn() { return e; };
+    let run_catch = fn() {
+        try {
+            throw "inner_err";
+        } catch (e) {
+            return e;
+        }
+    };
+    print(run_catch());
+    print(read_outer());
+}
+catch_isolation();
+
+// 4. Closure-local shadowing a captured variable does not clobber outer capture
+fn shadow_capture() {
+    let x = 1;
+    let bump = fn() { x = x + 1; };
+    let shadower = fn() {
+        bump();
+        let x = 99;
+        x = x + 1;
+        return x;
+    };
+    print(shadower());
+    print(x);
+}
+shadow_capture();
+
+// 5. Captured string mutated via s = s + "!" and s[0] = 'X'
+fn string_capture() {
+    let s = "hi";
+    let append = fn() { s = s + "!"; };
+    let mutate = fn() { s[0] = 'H'; };
+    let read = fn() { return s; };
+    append();
+    mutate();
+    print(read());
+}
+string_capture();

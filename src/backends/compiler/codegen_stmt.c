@@ -906,8 +906,9 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             }
 
             // OPTIMIZATION: Analyze loop for unboxable counter
+            int can_unbox_for = 0;
             if (ctx->type_ctx) {
-                type_check_analyze_for_loop(ctx->type_ctx, stmt);
+                can_unbox_for = type_check_analyze_for_loop(ctx->type_ctx, stmt);
             }
 
             // Check if we can generate an optimized loop with native counter
@@ -919,7 +920,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 counter_type = type_check_get_unboxable(ctx->type_ctx, counter_name);
             }
 
-            if (ctx->optimize && ctx->type_ctx && counter_type == CHECKED_I32 &&
+            if (can_unbox_for && ctx->optimize && ctx->type_ctx && counter_type == CHECKED_I32 &&
                 type_check_is_loop_counter(ctx->type_ctx, counter_name)) {
                 // OPTIMIZED: Generate loop with native int32_t counter
                 int opt_for_locals_start = ctx->num_locals;
@@ -1115,6 +1116,9 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 ctx->num_locals = opt_for_locals_start;
                 codegen_pop_scope(ctx);
                 codegen_pop_for_continue(ctx);
+                if (ctx->type_ctx && counter_name) {
+                    type_check_clear_unboxable(ctx->type_ctx, counter_name);
+                }
                 free(continue_label);
                 free(safe_name);
             } else {
@@ -2453,9 +2457,25 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                             if (decl->as.let.value->type == EXPR_FUNCTION) {
                                 Expr *func = decl->as.let.value;
                                 int num_required = count_required_params(func->as.function.param_defaults, func->as.function.num_params);
-                                codegen_writeln(ctx, "%s = hml_val_function((void*)%sfn_%s, %d, %d, %d);",
-                                              mangled, ctx->current_module->module_prefix, name,
-                                              func->as.function.num_params, num_required, func->as.function.is_async);
+                                int has_rest = func->as.function.rest_param != NULL ? 1 : 0;
+                                if (func->as.function.num_params > 0) {
+                                    int param_names_counter = ctx->temp_counter++;
+                                    codegen_writeln(ctx, "const char *_param_names%d[%d] = {", param_names_counter, func->as.function.num_params);
+                                    for (int j = 0; j < func->as.function.num_params; j++) {
+                                        codegen_write(ctx, "\"%s\"", func->as.function.param_names[j]);
+                                        if (j < func->as.function.num_params - 1) {
+                                            codegen_write(ctx, ", ");
+                                        }
+                                    }
+                                    codegen_writeln(ctx, "};");
+                                    codegen_writeln(ctx, "%s = hml_val_function_with_params((void*)%sfn_%s, %d, %d, %d, %d, \"%s\", _param_names%d);",
+                                                  mangled, ctx->current_module->module_prefix, name,
+                                                  func->as.function.num_params, num_required, func->as.function.is_async, has_rest, name, param_names_counter);
+                                } else {
+                                    codegen_writeln(ctx, "%s = hml_val_function_rest_named((void*)%sfn_%s, %d, %d, %d, %d, \"%s\");",
+                                                  mangled, ctx->current_module->module_prefix, name,
+                                                  func->as.function.num_params, num_required, func->as.function.is_async, has_rest, name);
+                                }
                             } else {
                                 char *val = codegen_expr(ctx, decl->as.let.value);
                                 codegen_writeln(ctx, "%s = %s;", mangled, val);

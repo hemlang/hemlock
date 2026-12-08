@@ -132,7 +132,30 @@ static int object_lookup_field(HmlObject *obj, const char *name) {
     return -1;  // Not found
 }
 
+static int hml_file_get_property(HmlFileHandle *fh, const char *field, HmlValue *out) {
+    if (strcmp(field, "path") == 0) {
+        *out = hml_val_string(fh->path ? fh->path : "");
+        return 1;
+    }
+    if (strcmp(field, "mode") == 0) {
+        *out = hml_val_string(fh->mode ? fh->mode : "");
+        return 1;
+    }
+    if (strcmp(field, "closed") == 0) {
+        *out = hml_val_bool(fh->closed);
+        return 1;
+    }
+    return 0;
+}
+
 HmlValue hml_object_get_field(HmlValue obj, const char *field) {
+    if (obj.type == HML_VAL_FILE && obj.as.as_file) {
+        HmlValue out;
+        if (hml_file_get_property(obj.as.as_file, field, &out)) {
+            return out;
+        }
+        return hml_val_null();
+    }
     if (obj.type != HML_VAL_OBJECT || !obj.as.as_object) {
         hml_runtime_error("Property access requires object (trying to get '%s' from type %s)",
                 field, hml_typeof_str(obj));
@@ -151,6 +174,14 @@ HmlValue hml_object_get_field(HmlValue obj, const char *field) {
 
 // Get field from object - throws error if field not found (for strict property access)
 HmlValue hml_object_get_field_required(HmlValue obj, const char *field) {
+    if (obj.type == HML_VAL_FILE && obj.as.as_file) {
+        HmlValue out;
+        if (hml_file_get_property(obj.as.as_file, field, &out)) {
+            return out;
+        }
+        hml_runtime_error_loc("File has no property '%s'", field);
+        return hml_val_null();
+    }
     if (obj.type != HML_VAL_OBJECT || !obj.as.as_object) {
         hml_runtime_error("Property access requires object (trying to get '%s' from type %s)",
                 field, hml_typeof_str(obj));
