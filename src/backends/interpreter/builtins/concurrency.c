@@ -21,7 +21,9 @@
 #define _GNU_SOURCE
 #include "hemlock_alloc.h"
 #include "internal.h"
+#include <errno.h>
 #include <stdatomic.h>
+#include <time.h>
 
 static atomic_int next_task_id = 1;
 
@@ -32,6 +34,51 @@ static atomic_int next_task_id = 1;
 int g_interp_has_spawned = 0;
 
 static _Atomic size_t g_default_stack_size = HML_THREAD_STACK_SIZE;
+
+// Count of live spawned worker threads. Interpreter shutdown drains this
+// counter briefly before freeing shared AST/environments/registries so
+// unjoined tasks finishing near process exit never hit UAF or double-free.
+static pthread_mutex_t g_active_tasks_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_active_tasks_cond  = PTHREAD_COND_INITIALIZER;
+static _Atomic int     g_active_worker_tasks = 0;
+
+static void active_task_finished(void) {
+    pthread_mutex_lock(&g_active_tasks_mutex);
+    if (atomic_fetch_sub(&g_active_worker_tasks, 1) == 1) {
+        pthread_cond_broadcast(&g_active_tasks_cond);
+    }
+    pthread_mutex_unlock(&g_active_tasks_mutex);
+}
+
+int interpreter_has_active_tasks(void) {
+    return atomic_load(&g_active_worker_tasks) > 0;
+}
+
+int interpreter_drain_active_tasks(int timeout_ms) {
+    if (atomic_load(&g_active_worker_tasks) == 0) {
+        return 1;
+    }
+    pthread_mutex_lock(&g_active_tasks_mutex);
+    if (timeout_ms > 0 && atomic_load(&g_active_worker_tasks) > 0) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += timeout_ms / 1000;
+        deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        while (atomic_load(&g_active_worker_tasks) > 0) {
+            int rc = pthread_cond_timedwait(&g_active_tasks_cond, &g_active_tasks_mutex, &deadline);
+            if (rc == ETIMEDOUT) {
+                break;
+            }
+        }
+    }
+    int drained = (atomic_load(&g_active_worker_tasks) == 0);
+    pthread_mutex_unlock(&g_active_tasks_mutex);
+    return drained;
+}
 
 typedef struct {
     size_t stack_size;
@@ -103,6 +150,7 @@ static void *task_thread_main(void *arg) {
 
     env_release(func_env);
     task_release(task);  // the worker's reference
+    active_task_finished();
     return NULL;
 }
 
@@ -161,6 +209,7 @@ static Value spawn_task(const char *who, Function *fn, Value *args, int num_args
 
     task_retain(task);  // the worker's reference (released in task_thread_main)
     __atomic_store_n(&g_interp_has_spawned, 1, __ATOMIC_SEQ_CST);
+    atomic_fetch_add(&g_active_worker_tasks, 1);
     int rc = pthread_create((pthread_t *)task->thread, &attr, task_thread_main, task);
     pthread_attr_destroy(&attr);
 
@@ -171,6 +220,7 @@ static Value spawn_task(const char *who, Function *fn, Value *args, int num_args
         task->thread = NULL;
         task_release(task);
         task_release(task);
+        active_task_finished();
         runtime_error(ctx, "Failed to create thread: %d", rc);
         return val_null();
     }

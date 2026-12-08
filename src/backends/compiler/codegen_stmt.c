@@ -747,6 +747,14 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                         if (strcmp(existing_names[e], u->name) == 0) { was_existing = 1; break; }
                     }
                     if (was_existing) continue;
+                    // A block-local `let` of the same name (in an if, try or
+                    // bare block) hides the main variable here: the loop
+                    // works on the local, and shadowing `_main_<name>` instead
+                    // sent its reads and writes to the top-level variable.
+                    if (codegen_is_block_local(ctx, u->name)) {
+                        if (rejected_names) rejected_names[num_rejected++] = strdup(u->name);
+                        continue;
+                    }
                     // A variable captured by ANY closure generated so far must
                     // not be shadowed: the analysis only inspects the loop
                     // body, but a closure created before the loop reads and

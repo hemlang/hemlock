@@ -1,0 +1,49 @@
+// A block's own `let` hides a top-level variable of the same name, even one
+// declared further down the file. hemlockc sent the block's assignments,
+// ++/-- and string appends to the top-level variable, and the while-loop
+// unboxing shadowed the top-level one, so the loops below never ended or
+// never ran.
+
+async fn twice(x) { return x * 2; }
+
+if (true) {
+    let i = 0;
+    while (i < 3) { i = i + 1; }
+    print("if block: " + i);
+}
+
+try {
+    let n = 10;
+    while (n > 0) { n = n - 3; }
+    print("try block: " + n);
+} catch (e) { print("caught " + e); }
+
+{
+    let k = 0;
+    let tasks = [];
+    while (k < 3) {
+        tasks.push(spawn(twice, k));
+        k++;
+    }
+    print("bare block: " + tasks.length + " tasks, k = " + k);
+}
+
+if (true) {
+    let m = 2;
+    m = 3;
+    m++;
+    ++m;
+    m--;
+    m += 10;
+    let s = "x";
+    s = s + "y";
+    print("ops: " + m + " " + s);
+}
+
+let i = 100;
+let n = 200;
+let k = 300;
+let m = 400;
+let s = "top";
+while (i < 103) { i = i + 1; }
+print("top level: " + i + " " + n + " " + k + " " + m + " " + s);
