@@ -1,0 +1,44 @@
+// ch.send() transfers a reference: it retains the value, it does NOT copy it.
+// The receiver gets the same array/object the sender had, so mutations made
+// after send are visible on both sides. (Contrast: spawn() deep-copies its
+// arguments.) Regression test for issue #717.
+
+let ch = channel(4);
+
+// --- Array: sender mutates after send, before recv ---
+let arr = [1, 2, 3];
+ch.send(arr);
+arr.push(4);
+arr[0] = 100;
+let got_arr = ch.recv();
+print(`receiver array: ${got_arr.join(",")}`);
+print(`same array: ${got_arr.length == arr.length && got_arr[0] == arr[0]}`);
+
+// Receiver mutates through its reference; sender sees it
+got_arr[1] = 200;
+got_arr.push(5);
+print(`sender array: ${arr.join(",")}`);
+
+// --- Object: sender mutates after send, before recv ---
+let obj = { name: "before", count: 1 };
+ch.send(obj);
+obj.name = "after";
+obj.count = obj.count + 1;
+obj.extra = true;
+let got_obj = ch.recv();
+print(`receiver object: ${got_obj.name} ${got_obj.count} ${got_obj.extra}`);
+
+// Receiver mutates through its reference; sender sees it
+got_obj.count = 42;
+got_obj.name = "from receiver";
+print(`sender object: ${obj.name} ${obj.count}`);
+
+// --- Nested: inner values are shared too ---
+let nested = { items: [1] };
+ch.send(nested);
+nested.items.push(2);
+let got_nested = ch.recv();
+got_nested.items.push(3);
+print(`nested: ${nested.items.join(",")} / ${got_nested.items.join(",")}`);
+
+ch.close();

@@ -175,7 +175,7 @@ let task = spawn(fn() {
 });
 ```
 
-**Current mitigation:** Deep copy on send prevents this specific case, but object cycles are possible.
+**Current mitigation:** None from `send()` itself - it retains the value rather than deep-copying it (see `docs/advanced/memory-model.md`), so object cycles through a channel are possible.
 
 ### Gap 7: FFI Memory Boundary Documentation (DOCUMENTATION)
 

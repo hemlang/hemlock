@@ -1,0 +1,6 @@
+receiver array: 100,2,3,4
+same array: true
+sender array: 100,200,3,4,5
+receiver object: after 2 true
+sender object: from receiver 42
+nested: 1,2,3 / 1,2,3
