@@ -521,8 +521,9 @@ i8 (lowest)
 **Rules:**
 1. Float always wins over integer
 2. Larger size wins within same category (int/uint/float)
-3. Both operands are promoted to result type
-4. **Precision preservation:** i64/u64 + f32 promotes to f64 (not f32)
+3. Both operands are promoted to result type *before* the operation, so
+   `i32 + f32` converts the `i32` to `f32` first (an integer above 2^24 rounds)
+4. **Less precision loss:** i64/u64 + f32 promotes to f64 (not f32)
 
 **Examples:**
 ```hemlock
@@ -532,8 +533,8 @@ i32 + i64   → i64    // Larger size wins
 u32 + u64   → u64    // Larger size wins
 
 // Float promotion
-i32 + f32   → f32    // Float wins, f32 sufficient for i32
-i64 + f32   → f64    // Promotes to f64 to preserve i64 precision
+i32 + f32   → f32    // Float wins; i32 values above 2^24 round to f32
+i64 + f32   → f64    // Promotes to f64 to lose less i64 precision
 i64 + f64   → f64    // Float always wins
 i8 + f64    → f64    // Float + largest wins
 ```
@@ -543,6 +544,19 @@ i8 + f64    → f64    // Float + largest wins
 f32 has only a 24-bit mantissa, which cannot precisely represent integers larger
 than 2^24 (16,777,216). Since i64 can hold values up to 2^63, mixing i64 with f32
 would cause severe precision loss. Hemlock promotes to f64 (53-bit mantissa) instead.
+This loses *less* precision but is not exact: integers above 2^53 still round.
+
+The same limit applies to `i32`/`u32` with `f32`, which stay `f32`: the integer
+is converted to `f32` before the operation, so values above 2^24 round.
+
+```hemlock
+16777217 - f32(16777216.0);   // f32 0.0 (16777217 rounds to 16777216 as f32)
+16777217 == f32(16777216.0);  // true
+i64(16777217) - f32(16777216.0); // f64 1.0 (i64 with f32 promotes to f64)
+```
+
+See [Where promotion loses information](../language-guide/types.md) for the
+full list of lossy pairs.
 
 ---
 
