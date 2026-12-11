@@ -56,6 +56,18 @@ CheckedTypeKind checked_promote(CheckedTypeKind a, CheckedTypeKind b) {
     return tk_to_checked(hml_tk_promote(ta, tb));
 }
 
+// Native result type of `/`. Division always returns a float: f32 when the
+// operands promote to f32 (i8..u32 or f32 with f32), f64 otherwise. An
+// operand of unknown type could be f32 at runtime, so the result is only
+// known when the other side is f64 (#718).
+static CheckedTypeKind div_native_type(CheckedTypeKind left, CheckedTypeKind right) {
+    if (left == CHECKED_F64 || right == CHECKED_F64) return CHECKED_F64;
+    if (left == CHECKED_UNKNOWN || right == CHECKED_UNKNOWN) return CHECKED_UNKNOWN;
+    CheckedTypeKind promoted = checked_promote(left, right);
+    if (promoted == CHECKED_UNKNOWN) return CHECKED_UNKNOWN;
+    return promoted == CHECKED_F32 ? CHECKED_F32 : CHECKED_F64;
+}
+
 // ========== UNBOXING OPTIMIZATION ==========
 
 void type_check_mark_unboxable(TypeCheckContext *ctx, const char *name,
@@ -612,13 +624,12 @@ CheckedTypeKind infer_expr_native_type(TypeCheckContext *ctx, Expr *expr) {
         }
 
         case EXPR_BINARY: {
-            // Division always returns f64
-            if (expr->as.binary.op == OP_DIV) {
-                return CHECKED_F64;
-            }
-
             CheckedTypeKind left = infer_expr_native_type(ctx, expr->as.binary.left);
             CheckedTypeKind right = infer_expr_native_type(ctx, expr->as.binary.right);
+
+            if (expr->as.binary.op == OP_DIV) {
+                return div_native_type(left, right);
+            }
 
             if (left == CHECKED_UNKNOWN || right == CHECKED_UNKNOWN) {
                 return CHECKED_UNKNOWN;
@@ -842,11 +853,11 @@ static CheckedTypeKind infer_expr_native_type_assuming(TypeCheckContext *ctx, Ex
             }
             return infer_expr_native_type(ctx, expr);
         case EXPR_BINARY: {
-            if (expr->as.binary.op == OP_DIV) {
-                return CHECKED_F64;
-            }
             CheckedTypeKind left = infer_expr_native_type_assuming(ctx, expr->as.binary.left, var_name, assumed_type);
             CheckedTypeKind right = infer_expr_native_type_assuming(ctx, expr->as.binary.right, var_name, assumed_type);
+            if (expr->as.binary.op == OP_DIV) {
+                return div_native_type(left, right);
+            }
             if (left == CHECKED_UNKNOWN || right == CHECKED_UNKNOWN) {
                 return CHECKED_UNKNOWN;
             }

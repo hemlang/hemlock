@@ -1,0 +1,89 @@
+// Parity test (#718): integer operands promote to f32 BEFORE mixed f32 arithmetic.
+// i8..u32 with f32 promote to f32, so each integer operand is converted to f32
+// first (an i32/u32 above 2^24 rounds to the nearest f32) and the operation and
+// comparison happen on f32 values. i64/u64 with f32 promote to f64 instead and
+// keep the integer exact.
+
+let F: f32 = f32(16777216.0);   // 2^24
+let I: i32 = 16777217;          // 2^24 + 1, rounds to 2^24 as f32
+let U: u32 = 4294967295;        // 2^32 - 1, rounds to 2^32 as f32
+let FU: f32 = f32(4294967296.0); // 2^32
+let L: i64 = i64(16777217);
+
+print("=== i32 literal with f32 ===");
+let r1 = 16777217 - f32(16777216.0); print(`${r1} ${typeof(r1)}`);
+let r2 = f32(16777216.0) - 16777217; print(`${r2} ${typeof(r2)}`);
+let r3 = 16777217 + f32(1.0); print(`${r3} ${typeof(r3)}`);
+let r4 = f32(1.0) + 16777217; print(`${r4} ${typeof(r4)}`);
+let r5 = 16777217 * f32(1.0); print(`${r5} ${typeof(r5)}`);
+let r6 = f32(1.0) * 16777217; print(`${r6} ${typeof(r6)}`);
+let r7 = 16777217 / f32(16777216.0); print(`${r7} ${typeof(r7)}`);
+let r8 = f32(16777216.0) / 16777217; print(`${r8} ${typeof(r8)}`);
+let r9 = 16777217 % f32(16777216.0); print(`${r9} ${typeof(r9)}`);
+print(16777217 == f32(16777216.0));
+print(f32(16777216.0) == 16777217);
+print(16777217 != f32(16777216.0));
+print(16777217 < f32(16777216.0));
+print(16777217 > f32(16777216.0));
+print(16777217 <= f32(16777216.0));
+print(16777217 >= f32(16777216.0));
+print(F == 16777217);
+print(F < 16777217);
+print(F >= 16777217);
+
+print("=== i32 variable with f32 ===");
+let a1 = I - F; print(`${a1} ${typeof(a1)}`);
+let a2 = F - I; print(`${a2} ${typeof(a2)}`);
+let a3 = I + F; print(`${a3} ${typeof(a3)}`);
+let a4 = F + I; print(`${a4} ${typeof(a4)}`);
+let a5 = I * F; print(`${a5} ${typeof(a5)}`);
+let a6 = F * I; print(`${a6} ${typeof(a6)}`);
+let a7 = I / F; print(`${a7} ${typeof(a7)}`);
+let a8 = F / I; print(`${a8} ${typeof(a8)}`);
+print(`${I == F} ${F == I} ${I != F} ${F != I}`);
+print(`${I < F} ${I > F} ${I <= F} ${I >= F}`);
+print(`${F < I} ${F > I} ${F <= I} ${F >= I}`);
+
+print("=== u32 variable with f32 ===");
+let b1 = U - FU; print(`${b1} ${typeof(b1)}`);
+let b2 = FU - U; print(`${b2} ${typeof(b2)}`);
+let b3 = U + F; print(`${b3} ${typeof(b3)}`);
+let b4 = U / FU; print(`${b4} ${typeof(b4)}`);
+let b5 = FU / U; print(`${b5} ${typeof(b5)}`);
+print(`${U == FU} ${FU == U} ${U != FU} ${U < FU} ${U > FU} ${U <= FU} ${U >= FU}`);
+
+print("=== inside a function (typed locals and params) ===");
+fn sub_param(a: i32, b: f32) { return a - b; }
+fn cmp_param(a: u32, b: f32) { return a == b; }
+fn locals() {
+    let x: i32 = 16777217;
+    let y: f32 = f32(16777216.0);
+    let d1 = x - y; print(`${d1} ${typeof(d1)}`);
+    let d2 = y / x; print(`${d2} ${typeof(d2)}`);
+    print(`${x == y} ${x > y} ${y < x}`);
+}
+fn div_param(a: i32, b: f32) { let q = a / b; let s = q + 1; return s; }
+let p1 = sub_param(16777217, f32(16777216.0)); print(`${p1} ${typeof(p1)}`);
+print(cmp_param(4294967295, f32(4294967296.0)));
+locals();
+let p2 = div_param(16777217, f32(16777216.0)); print(`${p2} ${typeof(p2)}`);
+
+print("=== compound assignment ===");
+let g: f32 = f32(1.0);
+g += 16777217; print(`${g} ${typeof(g)}`);
+let h: f32 = f32(16777216.0);
+h -= I; print(`${h} ${typeof(h)}`);
+let k: f32 = f32(1.0);
+k *= U; print(`${k} ${typeof(k)}`);
+let m: f32 = f32(16777216.0);
+m /= 16777217; print(`${m} ${typeof(m)}`);
+
+print("=== i64 with f32 promotes to f64 (integer stays exact) ===");
+let c1 = L - F; print(`${c1} ${typeof(c1)}`);
+let c2 = F - L; print(`${c2} ${typeof(c2)}`);
+let c3 = L + F; print(`${c3} ${typeof(c3)}`);
+let c4 = L * f32(1.0); print(`${c4} ${typeof(c4)}`);
+let c5 = L / F; print(`${c5} ${typeof(c5)}`);
+let c6 = F / L; print(`${c6} ${typeof(c6)}`);
+print(`${L == F} ${L != F} ${L > F} ${F < L}`);
+let c7 = i64(16777217) - f32(16777216.0); print(`${c7} ${typeof(c7)}`);

@@ -205,11 +205,12 @@ After editing the PlusCal in a `.tla` file, regenerate its TLA+ translation:
   the structural rewrites (dropping a dead `if`/`while` branch, a decided
   `&&`/`||`, `??` on a literal). Their decisions rest on constant
   truthiness, which is proved (`fold_truthy_*`); the tree surgery is not.
-- **Mixed integer/`f32` arithmetic is not proved, and the backends
-  disagree on it.** The interpreter converts the integer operand to `f32`
-  first, compiled code to `f64`: `16777217 - f32(16777216.0)` prints `0`
-  interpreted and `1` compiled. Found while fixing finding 14; literals are
-  never `f32`, so no fold is affected. Not fixed here.
+- **Mixed integer/`f32` arithmetic is not proved.** Found while fixing
+  finding 14: compiled code converted the integer operand to `f64` instead
+  of `f32`, so `16777217 - f32(16777216.0)` printed `1` compiled and `0`
+  interpreted. Fixed in #718: both backends now convert the integer to `f32`
+  first, as documented, and `tests/parity/language/f32_int_operand_promotion.hml`
+  pins it down. Literals are never `f32`, so no fold is affected.
 - Everything not in the table: the object/array/refcount machinery (except
   task handles), FFI, I/O, the parser and codegen, and float arithmetic
   beyond promotion.

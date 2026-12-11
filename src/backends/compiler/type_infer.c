@@ -164,8 +164,20 @@ CheckedType* type_check_infer_expr(TypeCheckContext *ctx, Expr *expr) {
                     break;
 
                 case OP_DIV:
-                    // Division always returns float in Hemlock
-                    result = checked_type_primitive(CHECKED_F64);
+                    // Division always returns float in Hemlock: f32 when the
+                    // operands promote to f32 (i8..u32 or f32 with f32),
+                    // f64 otherwise (#718).
+                    result = NULL;
+                    if (left->kind != CHECKED_ANY && right->kind != CHECKED_ANY &&
+                        type_is_numeric(left) && type_is_numeric(right)) {
+                        CheckedType *common = type_common(left, right);
+                        if (common && common->kind == CHECKED_F32) {
+                            result = common;
+                        } else {
+                            checked_type_free(common);
+                        }
+                    }
+                    if (!result) result = checked_type_primitive(CHECKED_F64);
                     break;
 
                 // Bitwise operators require integers, return integer

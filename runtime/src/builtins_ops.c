@@ -174,6 +174,17 @@ double hml_int_as_promoted_f64(HmlValue v, HmlValueType t) {
     }
 }
 
+// A numeric operand converted to the float promoted type, as a double.
+// When the promoted type is f32 each operand is first converted to f32
+// (mirrors the interpreter's promote_value), so an integer above 2^24
+// rounds to the nearest f32 before the operation: 16777217 - f32(16777216.0)
+// is 0.0, not 1.0 (#718). Computing in double on f32-exact operands and
+// rounding once gives the correctly rounded f32 result for + - * /.
+static inline double hml_float_operand(HmlValue v, HmlValueType result_type) {
+    double d = hml_to_f64(v);
+    return (result_type == HML_VAL_F32) ? (double)(float)d : d;
+}
+
 HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
     // Division always uses float regardless of operand types
     if (op == HML_OP_DIV && hml_op_numeric(left) && hml_op_numeric(right)) {
@@ -181,19 +192,20 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
         // Only throw for integer operands where zero division is undefined.
         int either_float = (left.type == HML_VAL_F64 || left.type == HML_VAL_F32 ||
                             right.type == HML_VAL_F64 || right.type == HML_VAL_F32);
+        HmlValueType div_type = promote_types(left.type, right.type);
         double l, r;
         if (either_float) {
-            l = hml_to_f64(left);
-            r = hml_to_f64(right);
+            l = hml_float_operand(left, div_type);
+            r = hml_float_operand(right, div_type);
         } else {
-            HmlValueType int_type = promote_types(left.type, right.type);
+            HmlValueType int_type = div_type;
             l = hml_int_as_promoted_f64(left, int_type);
             r = hml_int_as_promoted_f64(right, int_type);
         }
         if (r == 0.0 && !either_float) hml_runtime_error_line("Division by zero");
         // When the promoted type is f32 the quotient stays f32 (mirrors the
         // interpreter); everything else divides as f64.
-        if (promote_types(left.type, right.type) == HML_VAL_F32) {
+        if (div_type == HML_VAL_F32) {
             return hml_val_f32((float)(l / r));
         }
         return hml_val_f64(l / r);
@@ -436,8 +448,8 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
 
     // Float operations
     if (result_type == HML_VAL_F64 || result_type == HML_VAL_F32) {
-        double l = hml_to_f64(left);
-        double r = hml_to_f64(right);
+        double l = hml_float_operand(left, result_type);
+        double r = hml_float_operand(right, result_type);
         double result;
 
         switch (op) {
