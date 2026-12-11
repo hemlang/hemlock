@@ -385,6 +385,11 @@ let t = spawn(producer, ch, 5);
 - Blocks if channel is full
 - Thread-safe (uses mutex)
 - Returns after value is sent
+- **Does not copy** - unlike `spawn()` arguments, the value is retained
+  and the receiver gets a reference to the same string/array/object/buffer.
+  After sending a compound value, the sender must stop touching it
+  (ownership transfer); send an explicit copy if it needs to keep one.
+  See [The Hemlock Memory Model](../advanced/memory-model.md).
 
 ---
 

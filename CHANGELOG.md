@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The macOS build added include paths for Homebrew kegs that were not installed.** `brew --prefix <formula>` prints the expected keg path whether or not the formula is installed, and the Makefiles (top-level and `runtime/`) only checked that the string was non-empty, so a machine without `libffi` (or with `openssl@3` but no `openssl@4`) got `-I` flags for missing directories and died with `'ffi.h' file not found` / `'openssl/sha.h' file not found`. A prefix is now used only when its header exists (OpenSSL falls back to `openssl@3`), `HEMLOCK_PREFIX=<dir>` points the build at dependencies installed outside Homebrew, `make HEMLOCK_NO_FFI=1` / `HEMLOCK_NO_OPENSSL=1` now work on macOS and Linux (previously Windows only), and a macOS build with no OpenSSL headers warns and falls back to `HEMLOCK_NO_OPENSSL` instead of failing.
 - **Call-stack frames could point at a freed file name.** A frame records the current source file, which `set_current_source_file()` freed and replaced on every module switch, so a stack preserved for an uncaught exception read freed memory once execution had moved to another module. File names are now interned for the life of the process.
 
+### Documentation
+
+- **`ch.send()` was documented as copying its value** (#717). `docs/advanced/memory-ownership.md` said `ch.send(data)` deep-copies, and its Best Practices example freed `data` right after sending it, a use-after-free once the receiver reads it. Both backends retain the sent value and hand the receiver the same reference. The example now hands ownership to the receiver (or sends a copy the sender made itself), the Summary table says send transfers a reference, and `docs/reference/concurrency-api.md` states that `send()` does not copy, unlike `spawn()` arguments. New parity test `tests/parity/builtins/channel_send_aliases.hml` checks the aliasing on both backends.
+
 ## [2.15.0] - 2026-11-07
 
 ### Fixed

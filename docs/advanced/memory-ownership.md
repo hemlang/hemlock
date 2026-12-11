@@ -333,14 +333,44 @@ let p = alloc(64);
 spawn(worker, p);          // Task gets the pointer value
 free(p);                   // Oops! Task still using it
 
-// RIGHT - use channels or copy data
+// RIGHT - hand ownership to the receiver over a channel
+async fn worker(ch) {
+    let data = ch.recv();  // Worker now owns data
+    // ... use data ...
+    free(data);            // Receiver frees it when done
+    return null;
+}
+
 let ch = channel(1);
 let data = buffer(64);
 // ... fill data ...
-ch.send(data);             // Deep copied
-spawn(worker, ch);
-free(data);                // Safe - task has its own copy
+ch.send(data);             // Reference transferred (retained, NOT copied)
+let task = spawn(worker, ch);
+// Don't read, write, or free data here - it belongs to the worker now
+join(task);
 ```
+
+`ch.send()` does not copy: the receiver gets the same buffer the sender
+had. If the sender needs to keep using its data, it must make a copy
+explicitly and send that instead:
+
+```hemlock
+// ALSO RIGHT - sender keeps data, so it sends a copy it made itself
+// (same worker as above)
+let ch = channel(1);
+let data = buffer(64);
+// ... fill data ...
+let copy = buffer(64);
+memcpy(copy, data, 64);
+ch.send(copy);             // Worker owns (and frees) copy
+let task = spawn(worker, ch);
+data[0] = 1;               // Safe - sender still owns data
+join(task);
+free(data);                // Sender frees its own buffer
+```
+
+Contrast with `spawn()`, which deep-copies its arguments (but not `ptr`
+values, which is why the WRONG example above breaks).
 
 ### 4. Close Channels When Done
 
@@ -403,6 +433,6 @@ make valgrind-check FILE=script.hml
 | `spawn(fn)` | Deep copies args, runtime manages task |
 | `join(task)` | Caller owns result |
 | `detach(task)` | Runtime releases result when done |
-| `ch.send(v)` | Copies value into channel |
+| `ch.send(v)` | Transfers a reference (retained, not copied); receiver aliases the sender's value |
 | `ch.recv()` | Caller owns received value |
 | `ch.close()` | Drains and releases buffered values |
