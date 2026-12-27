@@ -1003,8 +1003,9 @@ void hml_array_fill(HmlValue arr, HmlValue value, HmlValue start, HmlValue end) 
 
     // Fill the range
     for (int i = s; i < e; i++) {
-        hml_release(&a->elements[i]);
+        hml_retain(&value);
+        HmlValue old = a->elements[i];
         a->elements[i] = value;
-        hml_retain(&a->elements[i]);
+        hml_release(&old);
     }
 }

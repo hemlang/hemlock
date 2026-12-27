@@ -194,7 +194,8 @@ struct HmlFileHandle {
     void *fp;               // FILE*
     char *path;
     char *mode;
-    int closed;
+    _Atomic int closed;
+    _Atomic int ref_count;
 };
 
 // Task synchronization block - all pthread objects in one allocation
@@ -236,12 +237,12 @@ struct HmlChannel {
 
 // Socket (TCP/UDP networking)
 struct HmlSocket {
-    int fd;                 // File descriptor
+    _Atomic int fd;         // File descriptor, -1 after close
     char *address;          // Bound/connected address
     int port;               // Bound/connected port
     int domain;             // AF_INET, AF_INET6
     int type;               // SOCK_STREAM, SOCK_DGRAM
-    int closed;             // 1 if closed
+    _Atomic int closed;     // 1 if closed
     int listening;          // 1 if in listening mode
     int nonblocking;        // 1 if in non-blocking mode
     _Atomic int ref_count;  // Reference count (handle freed when it reaches 0)
@@ -640,7 +641,8 @@ static inline int hml_needs_refcount(HmlValue val) {
     return val.type == HML_VAL_STRING || val.type == HML_VAL_BUFFER ||
            val.type == HML_VAL_ARRAY || val.type == HML_VAL_OBJECT ||
            val.type == HML_VAL_FUNCTION || val.type == HML_VAL_TASK ||
-           val.type == HML_VAL_CHANNEL || val.type == HML_VAL_SOCKET;
+           val.type == HML_VAL_CHANNEL || val.type == HML_VAL_SOCKET ||
+           val.type == HML_VAL_FILE;
 }
 
 // Refcount entry points: generated code releases every temporary, and most

@@ -25,4 +25,17 @@ fn sum15(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) {
 }
 print(apply(sum15, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]));
 
+// Dispatch must pad missing arguments, pack rest arguments and bind self.
+fn scale(n, factor?: 3) { return n * factor; }
+print(apply(scale, [7]));
+
+fn collect(first, ...rest) { return first + rest.join(","); }
+print(apply(collect, ["items=", "a", "b"]));
+print(apply(collect, ["empty="]));
+
+let box = { base: 10, fn plus(n) { return self.base + n; } };
+let plus = box.plus;
+box.base = 40;
+print(apply(plus, [2]));
+
 print("done");

@@ -73,6 +73,7 @@ HmlValue hml_open(HmlValue path, HmlValue mode) {
     fh->path = hml_xstrdup(path_str);
     fh->mode = hml_xstrdup(mode_str);
     fh->closed = 0;
+    fh->ref_count = 1;
 
     HmlValue result;
     result.type = HML_VAL_FILE;
@@ -357,9 +358,9 @@ void hml_file_close(HmlValue file) {
     }
 
     HmlFileHandle *fh = file.as.as_file;
-    if (!fh->closed) {
+    if (fh && !atomic_exchange(&fh->closed, 1) && fh->fp) {
         fclose((FILE*)fh->fp);
-        fh->closed = 1;
+        fh->fp = NULL;
     }
 }
 
@@ -1307,7 +1308,9 @@ HmlValue hml_list_dir(HmlValue path) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
             continue;
         }
-        hml_array_push(arr, hml_val_string(entry->d_name));
+        HmlValue name = hml_val_string(entry->d_name);
+        hml_array_push(arr, name);
+        hml_release(&name);
     }
 
     closedir(dir);

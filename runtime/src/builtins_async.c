@@ -393,16 +393,22 @@ HmlValue hml_apply(HmlValue fn, HmlValue args_array) {
     if (args_array.type != HML_VAL_ARRAY) {
         hml_runtime_error("apply() second argument must be an array");
     }
-    HmlFunction *func = fn.as.as_function;
     HmlArray *arr = args_array.as.as_array;
 
-#if defined(__EMSCRIPTEN__) || defined(HEMLOCK_NO_FFI)
-    // No libffi: the direct dispatcher covers up to 8 parameters.
-    (void)func;
-    return hml_call_function(fn, arr->elements, arr->length);
-#else
-    return call_hemlock_function_ffi(func->fn_ptr, func->closure_env, arr->elements, arr->length);
-#endif
+    // The dispatcher borrows the elements. Keep their owner alive even if
+    // the callee reassigns the array, and drop the guard on throws too.
+    hml_retain(&args_array);
+    HmlExceptionContext *ctx = hml_exception_push();
+    if (setjmp(ctx->exception_buf) != 0) {
+        HmlValue exc = hml_exception_get_value();
+        hml_exception_pop();
+        hml_release(&args_array);
+        hml_throw(exc);
+    }
+    HmlValue result = hml_call_function(fn, arr->elements, arr->length);
+    hml_exception_pop();
+    hml_release(&args_array);
+    return result;
 }
 
 // ========== CHANNELS ==========
@@ -564,7 +570,7 @@ static int hml_get_fd_from_value(HmlValue val) {
     }
     if (val.type == HML_VAL_FILE) {
         HmlFileHandle *f = val.as.as_file;
-        if (f && f->fp) {
+        if (f && !f->closed && f->fp) {
             return fileno(f->fp);
         }
         return -1;

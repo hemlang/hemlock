@@ -15,6 +15,13 @@
 
 // ========== SOCKET OPERATIONS ==========
 
+// Report a broken pipe through the normal send error path.
+#ifdef MSG_NOSIGNAL
+#define HML_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define HML_SEND_FLAGS 0
+#endif
+
 // socket_create(domain, type, protocol) -> socket
 HmlValue hml_socket_create(HmlValue domain, HmlValue sock_type, HmlValue protocol) {
     // SANDBOX: Check if network is allowed
@@ -80,6 +87,13 @@ HmlValue hml_socket_create(HmlValue domain, HmlValue sock_type, HmlValue protoco
     return hml_val_socket(sock);
 }
 
+static void socket_close_fd(HmlSocket *sock) {
+    // Only the first closer may touch the descriptor, which the OS can reuse.
+    if (atomic_exchange(&sock->closed, 1)) return;
+    int fd = atomic_exchange(&sock->fd, -1);
+    if (fd >= 0) hml_closesocket(fd);
+}
+
 // Final teardown when a socket's refcount reaches zero (called from
 // hml_release in value.c). Mirrors the interpreter's socket_free():
 // dropping the last reference to an open socket also closes the fd, so
@@ -87,9 +101,7 @@ HmlValue hml_socket_create(HmlValue domain, HmlValue sock_type, HmlValue protoco
 // and descriptor in long-running compiled servers.
 void hml_socket_destroy(HmlSocket *sock) {
     if (!sock) return;
-    if (!sock->closed && sock->fd >= 0) {
-        hml_closesocket(sock->fd);
-    }
+    socket_close_fd(sock);
     free(sock->address);
     free(sock);
 }
@@ -350,7 +362,7 @@ HmlValue hml_socket_send(HmlValue socket_val, HmlValue data) {
 
     ssize_t sent;
     do {
-        sent = send(sock->fd, buf, len, 0);
+        sent = send(sock->fd, buf, len, HML_SEND_FLAGS);
     } while (sent < 0 && hml_sock_errno() == HML_SOCK_EINTR);
     if (sent < 0) {
         // In non-blocking mode, EAGAIN/EWOULDBLOCK means the send buffer is full.
@@ -447,7 +459,7 @@ HmlValue hml_socket_sendto(HmlValue socket_val, HmlValue address, HmlValue port,
         }
         strncpy(dest_un.sun_path, addr_str, sizeof(dest_un.sun_path) - 1);
 
-        sent = sendto(sock->fd, buf, len, 0,
+        sent = sendto(sock->fd, buf, len, HML_SEND_FLAGS,
                 (struct sockaddr *)&dest_un, sizeof(dest_un));
     } else if (sock->domain == AF_INET) {
         struct sockaddr_in dest_addr;
@@ -460,7 +472,7 @@ HmlValue hml_socket_sendto(HmlValue socket_val, HmlValue address, HmlValue port,
         }
 
         do {
-            sent = sendto(sock->fd, buf, len, 0,
+            sent = sendto(sock->fd, buf, len, HML_SEND_FLAGS,
                     (struct sockaddr *)&dest_addr, sizeof(dest_addr));
         } while (sent < 0 && hml_sock_errno() == HML_SOCK_EINTR);
     } else if (sock->domain == AF_INET6) {
@@ -474,7 +486,7 @@ HmlValue hml_socket_sendto(HmlValue socket_val, HmlValue address, HmlValue port,
         }
 
         do {
-            sent = sendto(sock->fd, buf, len, 0,
+            sent = sendto(sock->fd, buf, len, HML_SEND_FLAGS,
                     (struct sockaddr *)&dest_addr6, sizeof(dest_addr6));
         } while (sent < 0 && hml_sock_errno() == HML_SOCK_EINTR);
     } else {
@@ -662,14 +674,7 @@ void hml_socket_close(HmlValue socket_val) {
     if (socket_val.type != HML_VAL_SOCKET || !socket_val.as.as_socket) {
         hml_runtime_error("close() expects a socket");
     }
-    HmlSocket *sock = socket_val.as.as_socket;
-
-    // Idempotent - safe to call multiple times
-    if (!sock->closed && sock->fd >= 0) {
-        hml_closesocket(sock->fd);
-        sock->fd = -1;
-        sock->closed = 1;
-    }
+    socket_close_fd(socket_val.as.as_socket);
 }
 
 // Socket property getters

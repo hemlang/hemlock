@@ -25,6 +25,7 @@
  * holding its waiter mutex, so the two lock orders cannot deadlock.
  */
 #include "chan_core.h"
+#include "hemlock_alloc.h"
 #include "hemlock_limits.h"
 
 #include <errno.h>
@@ -79,12 +80,6 @@ static void dequeue(HmlChan *ch, void *item_out) {
     ch->recv_gen++;
 }
 
-/* Drop the (single) staged rendezvous item without counting it as received. */
-static void withdraw_staged(HmlChan *ch) {
-    ch->release(slot_ptr(ch, 0));
-    ch->count = 0;
-}
-
 /* Returns 1 on timeout, 0 on wakeup. */
 static int wait_cond(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *deadline) {
     if (!deadline) {
@@ -118,6 +113,18 @@ static void wake_senders(HmlChan *ch) {
     } else {
         pthread_cond_signal(&ch->not_full);
     }
+}
+
+/* Withdraw without advancing recv_gen. Another sender can reuse the slot
+ * immediately after unlock, and the release callback may re-enter ch. */
+static void withdraw_staged_and_unlock(HmlChan *ch) {
+    void *item = hml_xmalloc(ch->item_size);
+    memcpy(item, slot_ptr(ch, 0), ch->item_size);
+    ch->count = 0;
+    wake_senders(ch);
+    pthread_mutex_unlock(&ch->mutex);
+    ch->release(item);
+    free(item);
 }
 
 static void waiter_add(HmlChan *ch, SelectWaiter *w) {
@@ -233,15 +240,12 @@ HmlChanStatus hml_chan_send(HmlChan *ch, const void *item, const struct timespec
     unsigned long long staged_gen = ch->recv_gen;
     while (ch->recv_gen == staged_gen && !ch->closed) {
         if (wait_cond(&ch->not_full, &ch->mutex, deadline) && ch->recv_gen == staged_gen) {
-            withdraw_staged(ch);
-            wake_senders(ch);               /* the slot is free again */
-            pthread_mutex_unlock(&ch->mutex);
+            withdraw_staged_and_unlock(ch);
             return HML_CHAN_TIMEOUT;
         }
     }
     if (ch->recv_gen == staged_gen) {       /* closed while our item was staged */
-        withdraw_staged(ch);
-        pthread_mutex_unlock(&ch->mutex);
+        withdraw_staged_and_unlock(ch);
         return HML_CHAN_CLOSED;
     }
 
