@@ -1,0 +1,8 @@
+// hem_modules/owner/pkg links to real_pkg. Each module should run only once.
+import { answer } from "owner/pkg";
+import { answer as direct } from "./real_pkg/src/index.hml";
+import { foo } from "owner/pkg/sub";
+
+print(answer());
+print(direct());
+print(foo());

@@ -1,0 +1,53 @@
+// Regression for #724: recv() can observe a disconnect before close() runs.
+import { WebSocket, WebSocketServer } from "@stdlib/websocket";
+import { get_pid } from "@stdlib/process";
+import { is_dir, list_dir } from "@stdlib/fs";
+
+fn close_after_peer(ws) {
+    let msg = ws.recv(2000);
+    assert(msg == null || msg.type == "close", "Expected a peer disconnect");
+    assert(ws.closed, "recv() should notice the disconnect");
+    ws.close();
+    ws.close();
+    assert(ws.closed && ws.handle == null, "close() should release the handle");
+    assert(ws.recv(100) == null, "A closed socket should stay closed");
+}
+
+// Check Linux resource counts as well as wrapper state when procfs is available.
+fn proc_count(path) {
+    if (!is_dir(path)) { return 0; }
+    return list_dir(path).length;
+}
+
+let port = 26000 + (get_pid() % 10000);
+let url = "ws://127.0.0.1:" + port;
+let server = WebSocketServer("127.0.0.1", port);
+
+fn run_round() {
+    let client = WebSocket(url);
+    let conn = server.accept(2000);
+    assert(conn != null, "Server should accept the first client");
+    conn.close();
+    close_after_peer(client);
+
+    client = WebSocket(url);
+    conn = server.accept(2000);
+    assert(conn != null, "Server should accept the second client");
+    client.close();
+    close_after_peer(conn);
+}
+
+// Warm up once so any one-time thread/library init has already settled.
+run_round();
+let threads = proc_count("/proc/self/task");
+
+for (let i = 0; i < 30; i++) {
+    run_round();
+}
+
+let after_threads = proc_count("/proc/self/task");
+server.close();
+
+// Each leaked client handle leaves its lws service thread running (+30 threads).
+assert(after_threads <= threads + 1, "WebSocket service threads leaked: " + threads + " -> " + after_threads);
+print("WebSocket peer close passed in both directions for 30 rounds");

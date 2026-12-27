@@ -71,9 +71,6 @@ CodegenContext* codegen_new(FILE *output) {
     ctx->shared_env_capacity = 0;
     ctx->shared_env_indices = NULL;
     ctx->shared_env_borrowed = 0;
-    ctx->last_closure_env_id = -1;
-    ctx->last_closure_captured = NULL;
-    ctx->last_closure_num_captured = 0;
     ctx->module_cache = NULL;
     ctx->current_module = NULL;
     ctx->main_vars = NULL;
@@ -191,14 +188,6 @@ void codegen_free(CodegenContext *ctx) {
 
         // Free defers
         codegen_defer_clear(ctx);
-
-        // Free last closure tracking
-        if (ctx->last_closure_captured) {
-            for (int i = 0; i < ctx->last_closure_num_captured; i++) {
-                free(ctx->last_closure_captured[i]);
-            }
-            free(ctx->last_closure_captured);
-        }
 
         // Free main file variables tracking
         if (ctx->main_vars) {
@@ -490,6 +479,14 @@ void codegen_add_local_raw(CodegenContext *ctx, const char *c_name) {
     ctx->local_is_raw[ctx->num_locals - 1] = 1;
 }
 
+// Environment references follow the same return/break/continue paths as locals.
+enum { CLEANUP_CLOSURE_ENV = 2 };
+
+static void track_env_cleanup(CodegenContext *ctx) {
+    codegen_add_local_raw(ctx, ctx->shared_env_name);
+    ctx->local_needs_cleanup[ctx->num_locals - 1] = CLEANUP_CLOSURE_ENV;
+}
+
 int codegen_is_local(CodegenContext *ctx, const char *name) {
     for (int i = 0; i < ctx->num_locals; i++) {
         if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
@@ -612,22 +609,23 @@ void codegen_mark_local_no_cleanup(CodegenContext *ctx, const char *name) {
     }
 }
 
-// Emit hml_release() calls for body-local variables that need cleanup
+static void emit_local_release(CodegenContext *ctx, int i) {
+    if (!ctx->local_needs_cleanup[i] || !ctx->local_vars[i]) return;
+    if (ctx->local_needs_cleanup[i] == CLEANUP_CLOSURE_ENV) {
+        codegen_writeln(ctx, "hml_closure_env_release(%s);", ctx->local_vars[i]);
+        return;
+    }
+    char *safe = ctx->local_is_raw[i] ? strdup(ctx->local_vars[i])
+                                      : codegen_sanitize_ident(ctx->local_vars[i]);
+    codegen_writeln(ctx, "hml_release(&%s);", safe);
+    free(safe);
+}
+
+// Emit releases for body-local variables and closure environments.
 void codegen_emit_local_cleanup(CodegenContext *ctx, const char *skip_var) {
     for (int i = ctx->locals_body_start; i < ctx->num_locals; i++) {
-        if (!ctx->local_needs_cleanup[i]) continue;
-        if (!ctx->local_vars[i]) continue;
-        if (skip_var && strcmp(ctx->local_vars[i], skip_var) == 0) continue;
-        char *safe = ctx->local_is_raw[i] ? strdup(ctx->local_vars[i])
-                                          : codegen_sanitize_ident(ctx->local_vars[i]);
-        codegen_writeln(ctx, "hml_release(&%s);", safe);
-        free(safe);
-    }
-    // Release the function's own reference to the shared closure environment.
-    // Each closure that uses it has its own retained reference (via hml_closure_env_retain
-    // in codegen_expr), so the env stays alive as long as any closure needs it.
-    if (ctx->shared_env_name) {
-        codegen_writeln(ctx, "hml_closure_env_release(%s);", ctx->shared_env_name);
+        if (skip_var && ctx->local_vars[i] && strcmp(ctx->local_vars[i], skip_var) == 0) continue;
+        emit_local_release(ctx, i);
     }
 }
 
@@ -1181,12 +1179,7 @@ void codegen_pop_loop_body(CodegenContext *ctx) {
 void codegen_release_locals_range(CodegenContext *ctx, int start, int end) {
     if (end > ctx->num_locals) end = ctx->num_locals;
     for (int i = start; i < end; i++) {
-        if (!ctx->local_needs_cleanup[i]) continue;
-        if (!ctx->local_vars[i]) continue;
-        char *safe = ctx->local_is_raw[i] ? strdup(ctx->local_vars[i])
-                                          : codegen_sanitize_ident(ctx->local_vars[i]);
-        codegen_writeln(ctx, "hml_release(&%s);", safe);
-        free(safe);
+        emit_local_release(ctx, i);
     }
 }
 
@@ -1763,14 +1756,11 @@ const char* codegen_hml_unary_op(UnaryOp op) {
 // ========== SCOPE MANAGEMENT ==========
 
 Scope* scope_new(Scope *parent) {
-    Scope *s = malloc(sizeof(Scope));
+    Scope *s = calloc(1, sizeof(Scope));
     if (!s) {
         fprintf(stderr, "error: Memory allocation failed for scope\n");
         return NULL;
     }
-    s->vars = NULL;
-    s->num_vars = 0;
-    s->capacity = 0;
     s->parent = parent;
     return s;
 }
@@ -1835,9 +1825,53 @@ void codegen_push_scope(CodegenContext *ctx) {
 void codegen_pop_scope(CodegenContext *ctx) {
     if (ctx->current_scope) {
         Scope *old = ctx->current_scope;
+        if (old->env_slots) {
+            free(ctx->shared_env_name);
+            free(ctx->shared_env_indices);
+            ctx->shared_env_name = old->parent_env_name;
+            ctx->shared_env_indices = old->parent_env_indices;
+        }
         ctx->current_scope = old->parent;
         scope_free(old);
     }
+}
+
+// Allocate once per execution of a block, not once per closure. Each new
+// binding shadows its parent's slot only from the declaration onwards.
+void codegen_bind_block_capture(CodegenContext *ctx, const char *name) {
+    Scope *scope = ctx->current_scope;
+    if (!scope) return;
+    int n = ctx->shared_env_num_vars;
+    int idx = 0;
+    while (idx < n && strcmp(ctx->shared_env_vars[idx], name) != 0) idx++;
+    if (idx == n) return;
+
+    if (!scope->env_slots) {
+        int *indices = malloc(n * sizeof(int));
+        if (!indices) {
+            codegen_error(ctx, 0, "Memory allocation failed for block environment");
+            return;
+        }
+        scope->parent_env_name = ctx->shared_env_name;
+        scope->parent_env_indices = ctx->shared_env_indices;
+        char env[CODEGEN_ENV_NAME_SIZE];
+        snprintf(env, sizeof(env), "_shared_env_%d", ctx->temp_counter++);
+        if (scope->parent_env_name) {
+            codegen_writeln(ctx, "HmlClosureEnv *%s = hml_closure_env_new_with_parent(%d, %s);",
+                            env, n, scope->parent_env_name);
+            for (int i = 0; i < n; i++) {
+                indices[i] = scope->parent_env_indices[i] + HML_CLOSURE_ENV_PARENT_STRIDE;
+            }
+        } else {
+            codegen_writeln(ctx, "HmlClosureEnv *%s = hml_closure_env_new(%d);", env, n);
+            for (int i = 0; i < n; i++) indices[i] = i;
+        }
+        ctx->shared_env_name = strdup(env);
+        ctx->shared_env_indices = indices;
+        track_env_cleanup(ctx);
+    }
+    ctx->shared_env_indices[idx] = idx;
+    scope->env_slots++;
 }
 
 // ========== DEFER SUPPORT ==========
@@ -1898,7 +1932,7 @@ static int captured_var_is_bare_local(CodegenContext *ctx, const char *hml_name)
 }
 
 void codegen_sync_captured_var(CodegenContext *ctx, const char *hml_name, const char *c_name) {
-    if (!ctx->shared_env_name || !ctx->in_function) return;
+    if (!ctx->shared_env_name) return;
     if (!captured_var_is_bare_local(ctx, hml_name)) return;
     int idx = shared_env_get_index(ctx, hml_name);
     if (idx < 0) return;
@@ -1908,7 +1942,7 @@ void codegen_sync_captured_var(CodegenContext *ctx, const char *hml_name, const 
 // Returns the shared-env index if reads of this variable should go through
 // the shared environment (captured local in the enclosing function), else -1.
 int codegen_captured_var_env_index(CodegenContext *ctx, const char *hml_name) {
-    if (!ctx->shared_env_name || !ctx->in_function) return -1;
+    if (!ctx->shared_env_name) return -1;
     if (!captured_var_is_bare_local(ctx, hml_name)) return -1;
     return shared_env_get_index(ctx, hml_name);
 }
@@ -2104,7 +2138,6 @@ void funcgen_save_state(CodegenContext *ctx, FuncGenState *state) {
     ctx->has_defers = 0;
     ctx->defer_unwind_active = 0;
     ctx->current_scope = NULL;  // Fresh scope for new function
-    ctx->last_closure_env_id = -1;
     ctx->tail_call_func_name = NULL;
     ctx->tail_call_label = NULL;
     ctx->tail_call_func_expr = NULL;
@@ -2436,11 +2469,13 @@ void funcgen_setup_shared_env(CodegenContext *ctx, Expr *func, ClosureInfo *clos
             ctx->shared_env_borrowed = 1;
             free(is_parent);
             codegen_writeln(ctx, "hml_closure_env_retain(_closure_env);");
+            track_env_cleanup(ctx);
             return;
         }
 
         snprintf(env_name, sizeof(env_name), "_shared_env_%d", ctx->temp_counter++);
         ctx->shared_env_name = strdup(env_name);
+        track_env_cleanup(ctx);
         if (num_parent > 0) {
             // Mixed case: chain a fresh environment (holding this body's own
             // captured locals) to the enclosing environment. Enclosing slots

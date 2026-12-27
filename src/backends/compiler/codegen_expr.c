@@ -129,6 +129,12 @@ static void emit_capture(CodegenContext *ctx, const char *env_name,
 }
 
 char* codegen_expr(CodegenContext *ctx, Expr *expr) {
+    return codegen_expr_with_binding(ctx, expr, NULL);
+}
+
+// Only a direct function initializer can bind itself. Recursive calls to
+// codegen_expr for arguments or subexpressions never inherit this name.
+char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *binding) {
     char *result = codegen_temp(ctx);
 
     switch (expr->type) {
@@ -934,18 +940,6 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
             closure->next = ctx->closures;
             ctx->closures = closure;
 
-            // Check if any captured variable is block-scoped (defined in a block inside loops).
-            // Block-scoped captures need per-iteration environments for correct JS-like semantics.
-            int has_block_scoped_capture = 0;
-            if (ctx->current_scope) {
-                for (int i = 0; i < captured->num_vars; i++) {
-                    if (scope_is_defined(ctx->current_scope, captured->vars[i])) {
-                        has_block_scoped_capture = 1;
-                        break;
-                    }
-                }
-            }
-
             if (captured->num_vars == 0) {
                 // No captures - simple function pointer
                 closure->captured_vars = NULL;
@@ -968,9 +962,7 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     codegen_writeln(ctx, "};");
                     codegen_writeln(ctx, "hml_function_set_param_names(%s, _param_names%d, %d);", result, param_names_counter, expr->as.function.num_params);
                 }
-            } else if (ctx->shared_env_name && !has_block_scoped_capture) {
-                // Use the shared environment only if no block-scoped captures.
-                // Block-scoped captures (like loop-local variables) need per-closure environments.
+            } else if (ctx->shared_env_name) {
                 // Store the captured variable names and their shared env indices
                 closure->captured_vars = malloc(captured->num_vars * sizeof(char*));
                 closure->shared_env_indices = malloc(captured->num_vars * sizeof(int));
@@ -989,17 +981,15 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     }
                 }
 
-                // Update the shared environment with current values of captured variables.
-                // Slots that resolve into an enclosing closure's environment (borrowed
-                // env or parent-encoded index) are NOT re-seeded: the enclosing
-                // environment already holds the authoritative, shared value, and
-                // overwriting it with this body's local copy could clobber updates
-                // made through previously created closures.
+                // Locals are seeded at declaration and kept live by writes.
+                // Re-seeding from a stale C local here would undo a sibling's
+                // mutations (and read an undeclared local for a recursive fn).
                 for (int i = 0; i < captured->num_vars; i++) {
-                    int shared_idx = shared_env_get_index(ctx, captured->vars[i]);
+                    const char *var = captured->vars[i];
+                    int shared_idx = shared_env_get_index(ctx, var);
                     if (shared_idx >= 0 && !ctx->shared_env_borrowed &&
-                        shared_idx < HML_CLOSURE_ENV_PARENT_STRIDE) {
-                        emit_capture(ctx, ctx->shared_env_name, shared_idx, captured->vars[i]);
+                        codegen_captured_var_env_index(ctx, var) < 0) {
+                        emit_capture(ctx, ctx->shared_env_name, shared_idx, var);
                     }
                 }
                 int num_required = count_required_params(expr->as.function.param_defaults, expr->as.function.num_params);
@@ -1021,24 +1011,6 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     codegen_writeln(ctx, "};");
                     codegen_writeln(ctx, "hml_function_set_param_names(%s, _param_names%d, %d);", result, param_names_counter, expr->as.function.num_params);
                 }
-
-                // Track for self-reference fixup
-                ctx->last_closure_env_id = -1;  // Using shared env, different mechanism
-                if (ctx->last_closure_captured) {
-                    for (int i = 0; i < ctx->last_closure_num_captured; i++) {
-                        free(ctx->last_closure_captured[i]);
-                    }
-                    free(ctx->last_closure_captured);
-                }
-                ctx->last_closure_captured = malloc(sizeof(char*) * captured->num_vars);
-                if (ctx->last_closure_captured) {
-                    ctx->last_closure_num_captured = captured->num_vars;
-                    for (int i = 0; i < captured->num_vars; i++) {
-                        ctx->last_closure_captured[i] = strdup(captured->vars[i]);
-                    }
-                } else {
-                    ctx->last_closure_num_captured = 0;
-                }
             } else {
                 // No shared environment - create a per-closure environment (original behavior)
                 closure->captured_vars = malloc(captured->num_vars * sizeof(char*));
@@ -1056,16 +1028,22 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                 int env_id = ctx->temp_counter;
                 codegen_writeln(ctx, "HmlClosureEnv *_env_%d = hml_closure_env_new(%d);",
                               env_id, captured->num_vars);
-                for (int i = 0; i < captured->num_vars; i++) {
-                    char env_name_buf[64];
-                    snprintf(env_name_buf, sizeof(env_name_buf), "_env_%d", env_id);
-                    emit_capture(ctx, env_name_buf, i, captured->vars[i]);
-                }
                 int num_required = count_required_params(expr->as.function.param_defaults, expr->as.function.num_params);
                 int has_rest = expr->as.function.rest_param ? 1 : 0;
                 codegen_writeln(ctx, "HmlValue %s = hml_val_function_with_env_rest((void*)%s, (void*)_env_%d, %d, %d, %d, %d);",
                               result, func_name, env_id, expr->as.function.num_params, num_required, expr->as.function.is_async, has_rest);
                 ctx->temp_counter++;
+                // The binding itself isn't declared yet. Use the newly created
+                // function value directly for a recursive private capture.
+                char env_name_buf[CODEGEN_ENV_NAME_SIZE];
+                snprintf(env_name_buf, sizeof(env_name_buf), "_env_%d", env_id);
+                for (int i = 0; i < captured->num_vars; i++) {
+                    if (binding && strcmp(binding, captured->vars[i]) == 0) {
+                        codegen_writeln(ctx, "hml_closure_env_set(%s, %d, %s);", env_name_buf, i, result);
+                    } else {
+                        emit_capture(ctx, env_name_buf, i, captured->vars[i]);
+                    }
+                }
                 // Set parameter names for named argument support
                 if (expr->as.function.num_params > 0) {
                     int param_names_counter = ctx->temp_counter++;
@@ -1078,25 +1056,6 @@ char* codegen_expr(CodegenContext *ctx, Expr *expr) {
                     }
                     codegen_writeln(ctx, "};");
                     codegen_writeln(ctx, "hml_function_set_param_names(%s, _param_names%d, %d);", result, param_names_counter, expr->as.function.num_params);
-                }
-
-                // Track this closure for potential self-reference fixup in let statements
-                ctx->last_closure_env_id = env_id;
-                // Copy captured variable names since 'captured' will be freed
-                if (ctx->last_closure_captured) {
-                    for (int i = 0; i < ctx->last_closure_num_captured; i++) {
-                        free(ctx->last_closure_captured[i]);
-                    }
-                    free(ctx->last_closure_captured);
-                }
-                ctx->last_closure_captured = malloc(sizeof(char*) * captured->num_vars);
-                if (ctx->last_closure_captured) {
-                    ctx->last_closure_num_captured = captured->num_vars;
-                    for (int i = 0; i < captured->num_vars; i++) {
-                        ctx->last_closure_captured[i] = strdup(captured->vars[i]);
-                    }
-                } else {
-                    ctx->last_closure_num_captured = 0;
                 }
             }
 
