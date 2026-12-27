@@ -67,6 +67,8 @@ void array_set(Array *arr, int index, Value val, ExecutionContext *ctx);
 
 // File operations
 void file_free(FileHandle *file);
+void file_retain(FileHandle *file);
+void file_release(FileHandle *file);
 
 // Socket operations
 void socket_free(SocketHandle *sock);

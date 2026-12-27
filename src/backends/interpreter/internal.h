@@ -293,7 +293,7 @@ void env_bind_self(Environment *env, Value value);
 #define VALUE_NEEDS_REFCOUNT(type) \
     ((type) == VAL_STRING || (type) == VAL_BUFFER || (type) == VAL_ARRAY || \
      (type) == VAL_OBJECT || (type) == VAL_FUNCTION || (type) == VAL_TASK || \
-     (type) == VAL_SOCKET || (type) == VAL_WEBSOCKET || \
+     (type) == VAL_FILE || (type) == VAL_SOCKET || (type) == VAL_WEBSOCKET || \
      (type) == VAL_CHANNEL || (type) == VAL_REF)
 
 // Fast path macros - skip function call for primitives

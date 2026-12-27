@@ -409,10 +409,9 @@ Value call_file_method(FileHandle *file, const char *method, Value *args, int nu
         }
 
         // Idempotent - safe to call multiple times
-        if (!file->closed && file->fp) {
+        if (!__atomic_exchange_n(&file->closed, 1, __ATOMIC_ACQ_REL) && file->fp) {
             fclose(file->fp);
             file->fp = NULL;
-            file->closed = 1;
         }
         return val_null();
     }
@@ -526,6 +525,7 @@ Value builtin_open(Value *args, int num_args, ExecutionContext *ctx) {
     file->path = hml_xstrdup(path);
     file->mode = hml_xstrdup(mode);
     file->closed = 0;
+    file->ref_count = 1;
 
     return val_file(file);
 }

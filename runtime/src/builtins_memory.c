@@ -174,9 +174,8 @@ void hml_free(HmlValue ptr_or_buffer) {
             // free the wrapper. Freeing it here too is a double-free, because
             // the value is still reachable via locals/statics that release it
             // on scope exit. This also breaks circular references safely.
-            // For pooled objects the fields array may point to pool-owned
-            // storage, so leave it for obj_pool_free() during final cleanup.
-            if (!obj->is_pooled) {
+            // A pooled object can outgrow its inline field storage.
+            if (!obj->is_pooled || !hml_obj_fields_in_pool_storage(obj)) {
                 free(obj->fields);
             }
             if (obj->type_name) free(obj->type_name);

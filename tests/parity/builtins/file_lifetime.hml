@@ -1,0 +1,23 @@
+// Dropping the final reference to an open file must flush and close it.
+fn write_message(path) {
+    let writer = __open(path, "w");
+    writer.write("hello");
+}
+
+let dir = "/tmp/hml_file_lifetime_" + __get_pid();
+__make_dir(dir);
+let path = dir + "/message.txt";
+write_message(path);
+print(__list_dir(dir)[0]);
+
+// The array keeps the handle alive. Closing through either alias is safe.
+let handles = [__open(path, "r")];
+let reader = handles[0];
+print(reader.read());
+reader.close();
+handles[0].close();
+print(handles[0].closed);
+print(reader.path == path);
+print(reader.mode);
+__remove_file(path);
+__remove_dir(dir);

@@ -989,10 +989,12 @@ Value call_socket_method(SocketHandle *sock, const char *method, Value *args, in
 // Helper to extract file descriptor from a value
 static int get_fd_from_value(Value val) {
     if (val.type == VAL_SOCKET) {
-        return val.as.as_socket->fd;
+        SocketHandle *s = val.as.as_socket;
+        return (s && !s->closed) ? s->fd : -1;
     }
     if (val.type == VAL_FILE) {
-        return fileno(val.as.as_file->fp);
+        FileHandle *f = val.as.as_file;
+        return (f && !f->closed && f->fp) ? fileno(f->fp) : -1;
     }
     return -1;
 }
