@@ -511,17 +511,19 @@ HmlValue hml_select(HmlValue channels, HmlValue timeout) {
         hml_runtime_error("select() expects array of channels as first argument");
     }
     HmlArray *arr = channels.as.as_array;
-    if (arr->length == 0) {
+    int num_channels = arr->length;
+    if (num_channels == 0) {
         hml_runtime_error("select() requires at least one channel");
     }
 
-    HmlChan **chans = malloc(sizeof(HmlChan *) * arr->length);
+    HmlChan *stack_chans[16];
+    HmlChan **chans = num_channels <= 16 ? stack_chans : malloc(sizeof(*chans) * num_channels);
     if (!chans) {
         hml_runtime_error("Memory allocation failed in select()");
     }
-    for (int i = 0; i < arr->length; i++) {
+    for (int i = 0; i < num_channels; i++) {
         if (arr->elements[i].type != HML_VAL_CHANNEL) {
-            free(chans);
+            if (chans != stack_chans) free(chans);
             hml_runtime_error("select() array must contain only channels");
         }
         chans[i] = arr->elements[i].as.as_channel->chan;
@@ -538,8 +540,8 @@ HmlValue hml_select(HmlValue channels, HmlValue timeout) {
 
     int index = 0;
     HmlValue value;
-    HmlChanStatus status = hml_chan_select(chans, arr->length, deadline_ptr, &index, &value);
-    free(chans);
+    HmlChanStatus status = hml_chan_select(chans, num_channels, deadline_ptr, &index, &value);
+    if (chans != stack_chans) free(chans);
 
     switch (status) {
         case HML_CHAN_OK:      return make_select_result(arr->elements[index], value);

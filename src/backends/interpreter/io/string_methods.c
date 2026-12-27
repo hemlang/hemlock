@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "json_string.h"
 #include <stdarg.h>
 #include <stdatomic.h>
 
@@ -467,6 +468,20 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
         break;
 
     case 's':
+        // Serialize a standalone string without allocating a cycle detector.
+        if (strcmp(method, "serialize") == 0) {
+            if (num_args != 0) {
+                return throw_runtime_error(ctx, "serialize() expects no arguments");
+            }
+            HmlJsonBuffer buf = {0};
+            if (!hml_json_append_quoted(&buf, str->data, str->length, 1) ||
+                !hml_json_reserve(&buf, 1)) {
+                free(buf.data);
+                return throw_runtime_error(ctx, "Memory allocation failed during serialization");
+            }
+            buf.data[buf.len] = '\0';
+            return val_string_take(buf.data, (int)buf.len, (int)buf.capacity);
+        }
         // substr(start[, length]) - extract substring by codepoint positions
         // One-argument form takes everything from start to the end of the string
         if (method[1] == 'u' && strcmp(method, "substr") == 0) {

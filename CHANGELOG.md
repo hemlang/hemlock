@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- Sped up compiled ASCII indexing, string and buffer copies, endian-aware reads and writes, repeated gzip and zlib calls, and small channel selections. Compact JSON now uses native string escaping (#729).
+
 ### Added
 
 - **Embedding API** (`include/hemlock_embed.h`, `make embed` → `build/libhemlock_embed.a`): run Hemlock inside a host program. An `HmlVM` holds the globals and a module cache; `hml_script_compile()` parses, name-checks and loads imports without running anything; `hml_instance_new()` runs a script's top level in a fresh environment, so each instance has its own state; `hml_instance_call/get/set` drive it. Values cross as host-owned `HmlEmbedValue` trees (no interpreter pointers or refcounts on the host side), host objects as opaque `u64` handles that a prelude function wraps. Natives defined with `hml_vm_define_native()` raise catchable exceptions on failure. Errors carry file, line and column, and leave the VM usable. Static introspection (functions, parameters, variables, annotations, literal defaults, lines) serves editors. `make test-embed` covers it, and passes under ASan/UBSan. See `docs/advanced/embedding.md`. It powers the Godot `modules/hemlock` integration.

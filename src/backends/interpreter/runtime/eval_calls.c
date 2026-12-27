@@ -179,11 +179,15 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     if (strcmp(method, "to_string") == 0) {
                         Buffer *buf = method_self.as.as_buffer;
                         // Convert buffer to string (interpret as UTF-8)
-                        char *str_data = hml_xmalloc(buf->length + 1);
-                        memcpy(str_data, buf->data, buf->length);
+                        if (buf->length == INT_MAX) {
+                            VALUE_RELEASE(method_self);
+                            runtime_error(ctx, "String too long");
+                            return val_null();
+                        }
+                        char *str_data = hml_xmalloc((size_t)buf->length + 1);
+                        if (buf->length) memcpy(str_data, buf->data, buf->length);
                         str_data[buf->length] = '\0';
-                        Value result = val_string(str_data);
-                        free(str_data);
+                        Value result = val_string_take(str_data, buf->length, buf->length + 1);
                         VALUE_RELEASE(method_self);
                         return result;
                     }
