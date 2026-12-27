@@ -215,55 +215,34 @@ static HmlFunction* fn_alloc(void) {
 static HmlString hml_ascii_pool[128] = { HML_ASCII_64(0), HML_ASCII_64(64) };
 
 HmlValue hml_val_string(const char *str) {
-    HmlValue v;
-    v.type = HML_VAL_STRING;
-
-    int len = (str != NULL) ? strlen(str) : 0;
-
-    // Fast path: single ASCII character - return the pre-allocated string.
+    size_t len = str ? strlen(str) : 0;
+    if (len >= INT32_MAX) hml_runtime_error("String too long");
     if (len == 1 && (unsigned char)str[0] < 128) {
-        v.as.as_string = &hml_ascii_pool[(unsigned char)str[0]];
-        return v;
+        return (HmlValue){ .type = HML_VAL_STRING, .as.as_string = &hml_ascii_pool[(unsigned char)str[0]] };
+    }
+    return hml_val_string_n(str, (int32_t)len);
+}
+
+HmlValue hml_val_string_n(const char *data, int32_t byte_len) {
+    if (byte_len < 0 || byte_len == INT32_MAX || (!data && byte_len)) {
+        hml_runtime_error("Invalid string data or length");
     }
 
-    HmlString *s = malloc(sizeof(HmlString));
-    if (!s) {
-        hml_runtime_error("Out of memory allocating string");
-    }
-
-    // Small String Optimization: store small strings inline
-    if (len <= HML_SSO_THRESHOLD) {
-        // Use inline storage - no separate heap allocation
-        if (str != NULL) {
-            memcpy(s->inline_data, str, len);
-        }
-        s->inline_data[len] = '\0';
-        s->data = s->inline_data;
-        s->capacity = HML_SSO_THRESHOLD + 1;
-        s->is_sso = 1;
-    } else {
-        // Large string - allocate on heap
-        int capacity = len + 1;
-        s->data = malloc(capacity);
-        if (!s->data) {
-            free(s);
-            hml_runtime_error("Out of memory allocating string data");
-        }
-        if (str != NULL) {
-            memcpy(s->data, str, len);
-        }
-        s->data[len] = '\0';
-        s->capacity = capacity;
-        s->is_sso = 0;
-    }
-
-    s->length = len;
+    // Keep slices private even for a single ASCII byte. Larger copies use
+    // trailing storage so the header and bytes still take just one malloc.
+    size_t extra = byte_len <= HML_SSO_THRESHOLD ? 0 : (size_t)byte_len + 1;
+    HmlString *s = malloc(sizeof(*s) + extra);
+    if (!s) hml_runtime_error("Out of memory allocating string");
+    s->data = extra ? (char *)(s + 1) : s->inline_data;
+    s->capacity = extra ? byte_len + 1 : HML_SSO_THRESHOLD + 1;
+    s->is_sso = 1;
+    if (byte_len) memcpy(s->data, data, byte_len);
+    s->data[byte_len] = '\0';
+    s->length = byte_len;
     s->is_literal = 0;
-    s->char_length = -1;  // Uncalculated
+    s->char_length = -1;
     s->ref_count = 1;
-
-    v.as.as_string = s;
-    return v;
+    return (HmlValue){ .type = HML_VAL_STRING, .as.as_string = s };
 }
 
 HmlValue hml_val_string_owned(char *str, int length, int capacity) {
@@ -302,7 +281,7 @@ HmlValue hml_val_string_owned(char *str, int length, int capacity) {
     return v;
 }
 
-HmlValue hml_val_buffer(int size) {
+static HmlValue alloc_buffer(int32_t size, int zero_fill) {
     if (size < 0) {
         hml_runtime_error("buffer() size must be positive");
     }
@@ -312,7 +291,7 @@ HmlValue hml_val_buffer(int size) {
     }
     // size == 0 (internal callers: empty reads, deep copies of freed
     // buffers) still gets a valid 1-byte allocation so data is never NULL.
-    b->data = calloc(size > 0 ? size : 1, 1);  // Zero-initialized
+    b->data = size && !zero_fill ? malloc(size) : calloc(size ? size : 1, 1);
     if (!b->data) {
         free(b);
         return hml_val_null();
@@ -327,6 +306,14 @@ HmlValue hml_val_buffer(int size) {
     v.type = HML_VAL_BUFFER;
     v.as.as_buffer = b;
     return v;
+}
+
+HmlValue hml_val_buffer(int size) {
+    return alloc_buffer(size, 1);
+}
+
+HmlValue hml_val_buffer_uninit(int32_t size) {
+    return alloc_buffer(size, 0);
 }
 
 HmlValue hml_val_array(void) {
@@ -602,7 +589,7 @@ void hml_retain_slow(HmlValue *val) {
 
 static void string_free(HmlString *str) {
     if (str) {
-        // Only free data if it's heap-allocated (not using SSO)
+        // Inline and trailing data are freed with the header.
         if (!str->is_sso) {
             free(str->data);
         }
@@ -977,28 +964,8 @@ HmlValue hml_value_deep_copy(HmlValue val) {
         case HML_VAL_STRING:
             if (val.as.as_string) {
                 HmlString *src = val.as.as_string;
-                // Create a new string with copied data using SSO if possible
-                HmlString *dst = hml_xmalloc(sizeof(HmlString));
-                dst->length = src->length;
-                dst->is_literal = 0;
-                dst->char_length = src->char_length;
-                dst->ref_count = 1;
-
-                // Use SSO for small strings
-                if (src->length <= HML_SSO_THRESHOLD) {
-                    memcpy(dst->inline_data, src->data, src->length + 1);
-                    dst->data = dst->inline_data;
-                    dst->capacity = HML_SSO_THRESHOLD + 1;
-                    dst->is_sso = 1;
-                } else {
-                    dst->capacity = src->length + 1;
-                    dst->data = hml_xmalloc(dst->capacity);
-                    memcpy(dst->data, src->data, src->length + 1);
-                    dst->is_sso = 0;
-                }
-
-                result.type = HML_VAL_STRING;
-                result.as.as_string = dst;
+                result = hml_val_string_n(src->data, src->length);
+                result.as.as_string->char_length = src->char_length;
             } else {
                 result = hml_val_null();
             }
@@ -1008,8 +975,10 @@ HmlValue hml_value_deep_copy(HmlValue val) {
             if (val.as.as_buffer) {
                 HmlBuffer *src = val.as.as_buffer;
                 // Create a new buffer with copied data
-                result = hml_val_buffer(src->length);
-                memcpy(result.as.as_buffer->data, src->data, src->length);
+                result = hml_val_buffer_uninit(src->length);
+                if (result.type == HML_VAL_BUFFER && src->length) {
+                    memcpy(result.as.as_buffer->data, src->data, src->length);
+                }
             } else {
                 result = hml_val_null();
             }

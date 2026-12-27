@@ -1,0 +1,27 @@
+1613824
+'d'
+bcd
+dab
+U+1F600
+U+00E9
+é中😀
+中😀
+"A\u0000B"
+"é😀\"\\\n\r\t\b\f\u0001\u001f"
+{"z":[true,null,{"msg":"é😀\"\\\n\r\t\b\f\u0001\u001f"}],"a":3}
+[1,[],{},false]
+null
+true
+false
+42
+-3.5
+1.0
+Cannot stringify NaN or Infinity as JSON
+Cannot stringify NaN or Infinity as JSON
+JSON stringify error: serialize() cannot represent NaN or Infinity in JSON
+JSON stringify error: serialize() detected circular reference
+byte order ok
+size limit enforced
+compression ok
+15
+16

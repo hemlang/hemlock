@@ -1,5 +1,6 @@
 #include "hemlock_alloc.h"
 #include "json_number.h"
+#include "json_string.h"
 #include <math.h>
 #include "internal.h"
 #include <stdarg.h>
@@ -23,51 +24,22 @@ static Value throw_runtime_error(ExecutionContext *ctx, const char *format, ...)
 
 // ========== OPTIMIZED SERIALIZATION ==========
 
-// JSON StringBuilder - accumulates output in a single growing buffer
-typedef struct {
-    char *data;
-    size_t len;
-    size_t capacity;
-} JsonBuffer;
-
-static inline void jbuf_init(JsonBuffer *buf, size_t initial_capacity) {
+static inline void jbuf_init(HmlJsonBuffer *buf, size_t initial_capacity) {
     buf->capacity = initial_capacity > 64 ? initial_capacity : 64;
     buf->data = hml_xmalloc(buf->capacity);
     buf->len = 0;
 }
 
 // Returns 1 on success, 0 on allocation failure
-static inline int jbuf_ensure(JsonBuffer *buf, size_t additional) {
-    size_t needed = buf->len + additional;
-    if (needed > buf->capacity) {
-        // SECURITY: Check for overflow before doubling capacity
-        if (buf->capacity > SIZE_MAX / 2) {
-            return 0;  // Would overflow
-        }
-        // Grow by at least 2x or to fit needed
-        size_t new_cap = buf->capacity * 2;
-        if (new_cap < needed) new_cap = needed;
-        char *new_data = realloc(buf->data, new_cap);
-        if (!new_data) {
-            // Allocation failed - signal error to caller
-            return 0;
-        }
-        buf->data = new_data;
-        buf->capacity = new_cap;
-    }
-    return 1;
-}
-
-// Returns 1 on success, 0 on allocation failure
-static inline int jbuf_append_char(JsonBuffer *buf, char c) {
-    if (!jbuf_ensure(buf, 1)) return 0;
+static inline int jbuf_append_char(HmlJsonBuffer *buf, char c) {
+    if (!hml_json_reserve(buf, 1)) return 0;
     buf->data[buf->len++] = c;
     return 1;
 }
 
 // Returns 1 on success, 0 on allocation failure
-static inline int jbuf_append_str(JsonBuffer *buf, const char *s, size_t len) {
-    if (!jbuf_ensure(buf, len)) return 0;
+static inline int jbuf_append_str(HmlJsonBuffer *buf, const char *s, size_t len) {
+    if (!hml_json_reserve(buf, len)) return 0;
     memcpy(buf->data + buf->len, s, len);
     buf->len += len;
     return 1;
@@ -75,7 +47,7 @@ static inline int jbuf_append_str(JsonBuffer *buf, const char *s, size_t len) {
 
 // Fast integer to string - write directly to buffer
 // Returns 1 on success, 0 on allocation failure
-static inline int jbuf_append_i64(JsonBuffer *buf, int64_t val) {
+static inline int jbuf_append_i64(HmlJsonBuffer *buf, int64_t val) {
     char tmp[24];
     char *p = tmp + sizeof(tmp);
     int negative = val < 0;
@@ -93,7 +65,7 @@ static inline int jbuf_append_i64(JsonBuffer *buf, int64_t val) {
 }
 
 // Returns 1 on success, 0 on allocation failure
-static inline int jbuf_append_u64(JsonBuffer *buf, uint64_t val) {
+static inline int jbuf_append_u64(HmlJsonBuffer *buf, uint64_t val) {
     char tmp[24];
     char *p = tmp + sizeof(tmp);
 
@@ -105,48 +77,8 @@ static inline int jbuf_append_u64(JsonBuffer *buf, uint64_t val) {
     return jbuf_append_str(buf, p, (tmp + sizeof(tmp)) - p);
 }
 
-// Append escaped JSON string directly to buffer (single pass)
-// Returns 1 on success, 0 on allocation failure
-static inline int jbuf_append_escaped_string(JsonBuffer *buf, const char *str, size_t str_len) {
-    if (!jbuf_append_char(buf, '"')) return 0;
-
-    // Reserve worst-case space (every char escaped = 2x)
-    if (!jbuf_ensure(buf, str_len * 2)) return 0;
-
-    const char *end = str + str_len;
-    while (str < end) {
-        unsigned char c = *str++;
-        switch (c) {
-            case '"':  buf->data[buf->len++] = '\\'; buf->data[buf->len++] = '"'; break;
-            case '\\': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = '\\'; break;
-            case '\n': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'n'; break;
-            case '\r': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'r'; break;
-            case '\t': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 't'; break;
-            case '\b': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'b'; break;
-            case '\f': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'f'; break;
-            default:
-                // Control characters (0x00-0x1F) need \uXXXX encoding
-                if (c < 0x20) {
-                    static const char hex[] = "0123456789abcdef";
-                    if (!jbuf_ensure(buf, 6)) return 0;
-                    buf->data[buf->len++] = '\\';
-                    buf->data[buf->len++] = 'u';
-                    buf->data[buf->len++] = '0';
-                    buf->data[buf->len++] = '0';
-                    buf->data[buf->len++] = hex[c >> 4];
-                    buf->data[buf->len++] = hex[c & 0xF];
-                } else {
-                    buf->data[buf->len++] = c;
-                }
-                break;
-        }
-    }
-
-    return jbuf_append_char(buf, '"');
-}
-
 // Forward declaration for recursive serialization
-static int serialize_to_buffer(Value val, JsonBuffer *buf, SerializeVisitedSet *visited, ExecutionContext *ctx);
+static int serialize_to_buffer(Value val, HmlJsonBuffer *buf, SerializeVisitedSet *visited, ExecutionContext *ctx);
 
 // Recursive serialization that writes directly to buffer
 // Returns 1 on success, 0 on error (exception thrown or allocation failure)
@@ -164,7 +96,7 @@ static int json_format_float(char *buf, size_t size, double value, int is_f32) {
     return len;
 }
 
-static int serialize_to_buffer(Value val, JsonBuffer *buf, SerializeVisitedSet *visited, ExecutionContext *ctx) {
+static int serialize_to_buffer(Value val, HmlJsonBuffer *buf, SerializeVisitedSet *visited, ExecutionContext *ctx) {
     char tmp[32];
 
     switch (val.type) {
@@ -219,7 +151,7 @@ static int serialize_to_buffer(Value val, JsonBuffer *buf, SerializeVisitedSet *
             return 1;
         case VAL_STRING: {
             String *s = val.as.as_string;
-            if (!jbuf_append_escaped_string(buf, s->data, s->length)) goto alloc_fail;
+            if (!hml_json_append_quoted(buf, s->data, s->length, 0)) goto alloc_fail;
             return 1;
         }
         case VAL_NULL:
@@ -244,7 +176,7 @@ static int serialize_to_buffer(Value val, JsonBuffer *buf, SerializeVisitedSet *
 
                 // Field name (escaped)
                 const char *name = obj->fields[i].name;
-                if (!jbuf_append_escaped_string(buf, name, strlen(name))) goto alloc_fail;
+                if (!hml_json_append_quoted(buf, name, strlen(name), 0)) goto alloc_fail;
                 if (!jbuf_append_char(buf, ':')) goto alloc_fail;
 
                 // Field value
@@ -386,7 +318,7 @@ char* escape_json_string(const char *str) {
 
 // Optimized serialize_value using the buffer-based approach
 char* serialize_value(Value val, SerializeVisitedSet *visited, ExecutionContext *ctx) {
-    JsonBuffer buf;
+    HmlJsonBuffer buf;
     jbuf_init(&buf, 256);
 
     if (!serialize_to_buffer(val, &buf, visited, ctx)) {
@@ -394,8 +326,11 @@ char* serialize_value(Value val, SerializeVisitedSet *visited, ExecutionContext 
         return NULL;
     }
 
-    // Null-terminate
-    jbuf_append_char(&buf, '\0');
+    if (!jbuf_append_char(&buf, '\0')) {
+        free(buf.data);
+        throw_runtime_error(ctx, "Memory allocation failed during serialization");
+        return NULL;
+    }
     return buf.data;
 }
 

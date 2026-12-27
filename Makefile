@@ -790,13 +790,14 @@ analyze-clean:
 # ========== COMPILER AND RUNTIME ==========
 
 # Compiler source files (reuse frontend from interpreter, but not module.c)
+# The compiler driver does not link libwebsockets. Only the runtime needs ws_core.
 # Modular codegen: core, expr, stmt, closure, program, module
 COMPILER_SRCS = $(SRC_DIR)/backends/compiler/main.c \
                 $(wildcard $(SRC_DIR)/backends/compiler/codegen*.c) \
                 $(BORROWCHECK_SRCS) \
                 $(LINTCHECK_SRCS) \
                 $(TYPECHECK_SRCS) \
-                $(SHARED_SRCS) \
+                $(filter-out $(SRC_DIR)/shared/ws_core.c,$(SHARED_SRCS)) \
                 $(FRONTEND_COMPILER_SRCS)
 
 COMPILER_OBJS = $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(COMPILER_SRCS))

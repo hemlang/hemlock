@@ -23,7 +23,20 @@ export fn parse(json_str: string) {
 export fn stringify(value) {
 	let t = typeof(value);
 
-	// Primitives - handle directly
+	// Arrays and objects - use built-in .serialize()
+	if (t == "array" || t == "object") {
+		try {
+			return value.serialize();
+		} catch (e) {
+			throw "JSON stringify error: " + e;
+		}
+	}
+
+	if (t == "string") {
+		return value.serialize();
+	}
+
+	// Keep primitive spelling (e.g. 1.0) and non-finite number errors.
 	if (t == "null") {
 		return "null";
 	}
@@ -36,10 +49,6 @@ export fn stringify(value) {
 		}
 	}
 
-	if (t == "string") {
-		return escape_json_string(value);
-	}
-
 	if (t == "i8" || t == "i16" || t == "i32" || t == "i64" || t == "u8" || t == "u16" || t == "u32" || t ==
 		"u64" ||
 		t == "f32" ||
@@ -48,15 +57,6 @@ export fn stringify(value) {
 		t == "number") {
 		// Numbers - convert to string representation
 		return format_number(value);
-	}
-
-	// Arrays and objects - use built-in .serialize()
-	if (t == "array" || t == "object") {
-		try {
-			return value.serialize();
-		} catch (e) {
-			throw "JSON stringify error: " + e;
-		}
 	}
 
 	throw "Cannot stringify value of type: " + t;

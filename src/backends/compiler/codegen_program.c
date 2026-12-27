@@ -805,6 +805,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             funcgen_add_params(ctx, func);
             funcgen_retain_params(ctx, func);
             funcgen_apply_defaults(ctx, func);
+            funcgen_convert_params(ctx, func);
             ctx->locals_body_start = ctx->num_locals;
             codegen_emit_defer_prologue(ctx, func->as.function.body);
             funcgen_setup_shared_env(ctx, func, NULL);
@@ -1644,22 +1645,9 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
         if (is_function_def(stmt, &name, &func)) {
             // Function definitions: assign function value to static global
             // Use _main_ prefix to avoid C name conflicts (e.g., kill, exit, fork)
-            char *value = codegen_expr(ctx, func);
+            char *value = codegen_expr_with_binding(ctx, func, name);
             codegen_writeln(ctx, "_main_%s = %s;", name, value);
             free(value);
-
-            // Check if this was a self-referential function (e.g., let factorial = fn(n) { ... factorial(n-1) ... })
-            // If so, update the closure environment to point to the now-initialized variable
-            if (ctx->last_closure_env_id >= 0 && ctx->last_closure_captured) {
-                for (int j = 0; j < ctx->last_closure_num_captured; j++) {
-                    if (strcmp(ctx->last_closure_captured[j], name) == 0) {
-                        codegen_writeln(ctx, "hml_closure_env_set(_env_%d, %d, _main_%s);",
-                                      ctx->last_closure_env_id, j, name);
-                    }
-                }
-                // Reset the tracking - we've handled this closure
-                ctx->last_closure_env_id = -1;
-            }
         } else if (stmt->type == STMT_CONST) {
             // Top-level const: assign to static global instead of declaring local
             // Use _main_ prefix to avoid C name conflicts
@@ -1842,17 +1830,6 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                     codegen_writeln(ctx, "_main_%s = %s;", stmt->as.let.name, value);
                 }
                 free(value);
-
-                // Check if this was a self-referential closure
-                if (ctx->last_closure_env_id >= 0 && ctx->last_closure_captured) {
-                    for (int j = 0; j < ctx->last_closure_num_captured; j++) {
-                        if (strcmp(ctx->last_closure_captured[j], stmt->as.let.name) == 0) {
-                            codegen_writeln(ctx, "hml_closure_env_set(_env_%d, %d, _main_%s);",
-                                          ctx->last_closure_env_id, j, stmt->as.let.name);
-                        }
-                    }
-                    ctx->last_closure_env_id = -1;
-                }
             } else {
                 codegen_writeln(ctx, "_main_%s = hml_val_null();", stmt->as.let.name);
             }

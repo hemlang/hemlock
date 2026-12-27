@@ -50,6 +50,10 @@ typedef struct Scope {
     int num_vars;           // Number of variables
     int capacity;           // Capacity
     struct Scope *parent;   // Parent scope
+    // Saved when this scope introduces its first captured local.
+    char *parent_env_name;
+    int *parent_env_indices;
+    int env_slots;
 } Scope;
 
 // ========== MODULE COMPILATION ==========
@@ -129,7 +133,7 @@ typedef struct {
     const char **main_annot_types; // Their HML_VAL_* enum names
     int num_main_annots;
     int main_annot_capacity;
-    int *local_needs_cleanup; // Parallel array: 1 = needs hml_release at function exit
+    int *local_needs_cleanup; // 0 = none, 1 = HmlValue, CLEANUP_CLOSURE_ENV = environment
     int *local_is_raw;      // Parallel array: 1 = entry is a raw C name (codegen temp),
                             // emitted verbatim by cleanup instead of sanitized
     int num_locals;         // Number of local variables
@@ -166,11 +170,6 @@ typedef struct {
                                     // NULL means identity mapping (slot == position)
     int shared_env_borrowed;        // 1 if shared_env_name aliases the enclosing closure's
                                     // _closure_env instead of a freshly created env
-
-    // Last created closure (for self-reference fixup in let statements)
-    int last_closure_env_id;       // -1 if no closure, otherwise the env counter
-    char **last_closure_captured;  // Captured variable names
-    int last_closure_num_captured; // Number of captured variables
 
     // Module support
     CompilerModuleCache *module_cache;  // Cache of compiled modules
@@ -349,6 +348,7 @@ void codegen_emit_string_literals(CodegenContext *ctx);
 int codegen_intern_literal(CodegenContext *ctx, const char *str);
 void codegen_param_names(CodegenContext *ctx, const char *target, Expr *func);
 void codegen_module_function_value(CodegenContext *ctx, const char *target, const char *name, Expr *func);
+char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *binding);
 
 // Helper: Generate a new temporary variable name
 char* codegen_temp(CodegenContext *ctx);
@@ -438,6 +438,9 @@ void codegen_push_scope(CodegenContext *ctx);
 
 // Pop the current scope
 void codegen_pop_scope(CodegenContext *ctx);
+
+// Create a shared slot for a captured block declaration.
+void codegen_bind_block_capture(CodegenContext *ctx, const char *name);
 
 // ========== DEFER SUPPORT ==========
 

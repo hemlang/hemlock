@@ -15,6 +15,7 @@
 #include "hemlock_alloc.h"
 #include "builtins_internal.h"
 #include "json_number.h"
+#include "json_string.h"
 #include <stdatomic.h>
 
 // ========== OPTIMIZED SERIALIZATION (JSON) ==========
@@ -60,13 +61,6 @@ static void visited_add(HmlVisitedSet *set, void *ptr) {
     set->items[set->count++] = ptr;
 }
 
-// JSON StringBuilder - accumulates output in a single growing buffer
-typedef struct {
-    char *data;
-    size_t len;
-    size_t capacity;
-} HmlJsonBuffer;
-
 static inline void hjbuf_init(HmlJsonBuffer *buf, size_t initial_capacity) {
     buf->capacity = initial_capacity > 64 ? initial_capacity : 64;
     buf->data = hml_xmalloc(buf->capacity);
@@ -74,20 +68,8 @@ static inline void hjbuf_init(HmlJsonBuffer *buf, size_t initial_capacity) {
 }
 
 static inline void hjbuf_ensure(HmlJsonBuffer *buf, size_t additional) {
-    size_t needed = buf->len + additional;
-    if (needed > buf->capacity) {
-        // SECURITY: Check for overflow before doubling capacity
-        if (buf->capacity > SIZE_MAX / 2) {
-            hml_runtime_error("JSON buffer capacity overflow");
-        }
-        size_t new_cap = buf->capacity * 2;
-        if (new_cap < needed) new_cap = needed;
-        char *new_data = realloc(buf->data, new_cap);
-        if (!new_data) {
-            hml_runtime_error("Out of memory expanding JSON buffer");
-        }
-        buf->data = new_data;
-        buf->capacity = new_cap;
+    if (!hml_json_reserve(buf, additional)) {
+        hml_runtime_error("Out of memory expanding JSON buffer");
     }
 }
 
@@ -131,43 +113,8 @@ static inline void hjbuf_append_u64(HmlJsonBuffer *buf, uint64_t val) {
     hjbuf_append_str(buf, p, (tmp + sizeof(tmp)) - p);
 }
 
-// Append escaped JSON string directly to buffer
-static inline void hjbuf_append_escaped_string(HmlJsonBuffer *buf, const char *str, size_t str_len) {
-    hjbuf_append_char(buf, '"');
-    hjbuf_ensure(buf, str_len * 2);
-
-    const char *end = str + str_len;
-    while (str < end) {
-        unsigned char c = *str++;
-        switch (c) {
-            case '"':  buf->data[buf->len++] = '\\'; buf->data[buf->len++] = '"'; break;
-            case '\\': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = '\\'; break;
-            case '\n': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'n'; break;
-            case '\r': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'r'; break;
-            case '\t': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 't'; break;
-            case '\b': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'b'; break;
-            case '\f': buf->data[buf->len++] = '\\'; buf->data[buf->len++] = 'f'; break;
-            default:
-                if (c < 0x20) {
-                    static const char hex[] = "0123456789abcdef";
-                    hjbuf_ensure(buf, 6);
-                    buf->data[buf->len++] = '\\';
-                    buf->data[buf->len++] = 'u';
-                    buf->data[buf->len++] = '0';
-                    buf->data[buf->len++] = '0';
-                    buf->data[buf->len++] = hex[c >> 4];
-                    buf->data[buf->len++] = hex[c & 0xF];
-                } else {
-                    buf->data[buf->len++] = c;
-                }
-                break;
-        }
-    }
-    hjbuf_append_char(buf, '"');
-}
-
 // Forward declaration
-static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisitedSet *visited);
+static const char *serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisitedSet *visited);
 
 // Shortest %g form that parses back to the same value (f32: 6-9 digits,
 // f64: 15-17). Plain "%g" kept only 6 significant digits, so a
@@ -183,49 +130,49 @@ static int json_format_float(char *buf, size_t size, double value, int is_f32) {
     return len;
 }
 
-static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisitedSet *visited) {
+static const char *serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisitedSet *visited) {
     char tmp[32];
 
     switch (val.type) {
         case HML_VAL_I8:
             hjbuf_append_i64(buf, val.as.as_i8);
-            return 1;
+            return NULL;
         case HML_VAL_I16:
             hjbuf_append_i64(buf, val.as.as_i16);
-            return 1;
+            return NULL;
         case HML_VAL_I32:
             hjbuf_append_i64(buf, val.as.as_i32);
-            return 1;
+            return NULL;
         case HML_VAL_I64:
             hjbuf_append_i64(buf, val.as.as_i64);
-            return 1;
+            return NULL;
         case HML_VAL_U8:
             hjbuf_append_u64(buf, val.as.as_u8);
-            return 1;
+            return NULL;
         case HML_VAL_U16:
             hjbuf_append_u64(buf, val.as.as_u16);
-            return 1;
+            return NULL;
         case HML_VAL_U32:
             hjbuf_append_u64(buf, val.as.as_u32);
-            return 1;
+            return NULL;
         case HML_VAL_U64:
             hjbuf_append_u64(buf, val.as.as_u64);
-            return 1;
+            return NULL;
         case HML_VAL_F32: {
             if (!isfinite(val.as.as_f32)) {
-                hml_runtime_error("serialize() cannot represent NaN or Infinity in JSON");
+                return "serialize() cannot represent NaN or Infinity in JSON";
             }
             int len = json_format_float(tmp, sizeof(tmp), val.as.as_f32, 1);
             hjbuf_append_str(buf, tmp, len);
-            return 1;
+            return NULL;
         }
         case HML_VAL_F64: {
             if (!isfinite(val.as.as_f64)) {
-                hml_runtime_error("serialize() cannot represent NaN or Infinity in JSON");
+                return "serialize() cannot represent NaN or Infinity in JSON";
             }
             int len = json_format_float(tmp, sizeof(tmp), val.as.as_f64, 0);
             hjbuf_append_str(buf, tmp, len);
-            return 1;
+            return NULL;
         }
         case HML_VAL_BOOL:
             if (val.as.as_bool) {
@@ -233,24 +180,26 @@ static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisited
             } else {
                 hjbuf_append_str(buf, "false", 5);
             }
-            return 1;
+            return NULL;
         case HML_VAL_STRING: {
             HmlString *s = val.as.as_string;
-            hjbuf_append_escaped_string(buf, s->data, s->length);
-            return 1;
+            if (!hml_json_append_quoted(buf, s->data, s->length, visited->count == 0)) {
+                return "Out of memory expanding JSON buffer";
+            }
+            return NULL;
         }
         case HML_VAL_NULL:
             hjbuf_append_str(buf, "null", 4);
-            return 1;
+            return NULL;
         case HML_VAL_OBJECT: {
             HmlObject *obj = val.as.as_object;
             if (!obj) {
                 hjbuf_append_str(buf, "null", 4);
-                return 1;
+                return NULL;
             }
 
             if (visited_contains(visited, obj)) {
-                hml_runtime_error("serialize() detected circular reference");
+                return "serialize() detected circular reference";
             }
             visited_add(visited, obj);
 
@@ -260,27 +209,28 @@ static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisited
                 if (i > 0) hjbuf_append_char(buf, ',');
 
                 const char *name = obj->fields[i].name;
-                hjbuf_append_escaped_string(buf, name, strlen(name));
+                if (!hml_json_append_quoted(buf, name, strlen(name), 0)) {
+                    return "Out of memory expanding JSON buffer";
+                }
                 hjbuf_append_char(buf, ':');
 
-                if (!serialize_to_buffer_impl(obj->fields[i].value, buf, visited)) {
-                    return 0;
-                }
+                const char *error = serialize_to_buffer_impl(obj->fields[i].value, buf, visited);
+                if (error) return error;
             }
 
             hjbuf_append_char(buf, '}');
             visited->count--;
-            return 1;
+            return NULL;
         }
         case HML_VAL_ARRAY: {
             HmlArray *arr = val.as.as_array;
             if (!arr) {
                 hjbuf_append_str(buf, "null", 4);
-                return 1;
+                return NULL;
             }
 
             if (visited_contains(visited, arr)) {
-                hml_runtime_error("serialize() detected circular reference");
+                return "serialize() detected circular reference";
             }
             visited_add(visited, arr);
 
@@ -289,20 +239,17 @@ static int serialize_to_buffer_impl(HmlValue val, HmlJsonBuffer *buf, HmlVisited
             for (int i = 0; i < arr->length; i++) {
                 if (i > 0) hjbuf_append_char(buf, ',');
 
-                if (!serialize_to_buffer_impl(arr->elements[i], buf, visited)) {
-                    visited->count--;
-                    return 0;
-                }
+                const char *error = serialize_to_buffer_impl(arr->elements[i], buf, visited);
+                if (error) return error;
             }
 
             hjbuf_append_char(buf, ']');
             visited->count--;
-            return 1;
+            return NULL;
         }
         default:
-            hml_runtime_error("Cannot serialize value of this type");
+            return "Cannot serialize value of this type";
     }
-    return 0;
 }
 
 HmlValue hml_serialize(HmlValue val) {
@@ -312,11 +259,14 @@ HmlValue hml_serialize(HmlValue val) {
     HmlJsonBuffer buf;
     hjbuf_init(&buf, 256);
 
-    serialize_to_buffer_impl(val, &buf, &visited);
-
+    // Unwind before throwing so rejected numbers and cycles release both allocations.
+    const char *error = serialize_to_buffer_impl(val, &buf, &visited);
     visited_free(&visited);
-
-    hjbuf_append_char(&buf, '\0');
+    if (error || !hml_json_reserve(&buf, 1)) {
+        free(buf.data);
+        hml_runtime_error("%s", error ? error : "Out of memory expanding JSON buffer");
+    }
+    buf.data[buf.len++] = '\0';
     return hml_val_string_owned(buf.data, buf.len - 1, buf.capacity);
 }
 

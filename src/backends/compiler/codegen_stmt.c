@@ -403,6 +403,12 @@ done:
 }
 
 void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
+    // Function bodies already have a capture scan. At top level, scan just
+    // the outermost lexical block/loop and discard its names on exit.
+    int scan_block = !ctx->in_function && !ctx->shared_env_vars &&
+        (stmt->type == STMT_BLOCK || stmt->type == STMT_FOR || stmt->type == STMT_FOR_IN);
+    if (scan_block) scan_closures_stmt(ctx, stmt, NULL);
+
     // Record the current source line so runtime errors can report it (and the
     // matching source snippet), mirroring the interpreter's per-statement
     // current_line. Limited to executable statement kinds — declarations and
@@ -502,8 +508,9 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             }
 
             // Standard boxed variable handling
+            codegen_bind_block_capture(ctx, stmt->as.let.name);
             if (stmt->as.let.value) {
-                char *value = codegen_expr(ctx, stmt->as.let.value);
+                char *value = codegen_expr_with_binding(ctx, stmt->as.let.value, stmt->as.let.name);
                 // Check if there's a custom object type annotation (for duck typing)
                 // But first check if it's a type alias - if so, use the resolved type
                 int is_type_alias = 0;
@@ -668,19 +675,6 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 if (stmt->as.let.value->type == EXPR_FUNCTION) {
                     codegen_writeln(ctx, "hml_function_set_name(%s, \"%s\");", safe_name, stmt->as.let.name);
                 }
-
-                // Check if this was a self-referential function (e.g., let factorial = fn(n) { ... factorial(n-1) ... })
-                // If so, update the closure environment to point to the now-initialized variable
-                if (ctx->last_closure_env_id >= 0 && ctx->last_closure_captured) {
-                    for (int i = 0; i < ctx->last_closure_num_captured; i++) {
-                        if (strcmp(ctx->last_closure_captured[i], stmt->as.let.name) == 0) {
-                            codegen_writeln(ctx, "hml_closure_env_set(_env_%d, %d, %s);",
-                                          ctx->last_closure_env_id, i, safe_name);
-                        }
-                    }
-                    // Reset the tracking - we've handled this closure
-                    ctx->last_closure_env_id = -1;
-                }
             } else {
                 codegen_writeln(ctx, "HmlValue %s = hml_val_null();", safe_name);
             }
@@ -700,6 +694,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 scope_add_var(ctx->current_scope, stmt->as.const_stmt.name);
             }
             char *safe_name = codegen_sanitize_ident(stmt->as.const_stmt.name);
+            codegen_bind_block_capture(ctx, stmt->as.const_stmt.name);
             if (stmt->as.const_stmt.value) {
                 char *value = codegen_expr(ctx, stmt->as.const_stmt.value);
                 codegen_emit_typed_init(ctx, safe_name, value, stmt->as.const_stmt.type_annotation, 1);
@@ -707,6 +702,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             } else {
                 codegen_writeln(ctx, "const HmlValue %s = hml_val_null();", safe_name);
             }
+            codegen_sync_captured_var(ctx, stmt->as.const_stmt.name, safe_name);
             free(safe_name);
             break;
         }
@@ -1023,10 +1019,10 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             // Check if we can generate an optimized loop with native counter
             const char *counter_name = NULL;
             CheckedTypeKind counter_type = CHECKED_UNKNOWN;
-            if (ctx->type_ctx && stmt->as.for_loop.initializer &&
+            if (stmt->as.for_loop.initializer &&
                 stmt->as.for_loop.initializer->type == STMT_LET) {
                 counter_name = stmt->as.for_loop.initializer->as.let.name;
-                counter_type = type_check_get_unboxable(ctx->type_ctx, counter_name);
+                if (ctx->type_ctx) counter_type = type_check_get_unboxable(ctx->type_ctx, counter_name);
             }
 
             if (can_unbox_for && ctx->optimize && ctx->type_ctx && counter_type == CHECKED_I32 &&
@@ -1275,6 +1271,22 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_pop_loop_body(ctx);
                 // Continue label - continue jumps here to execute increment
                 codegen_writeln(ctx, "%s:;", continue_label);
+                // Leave escaped closures pointing at this iteration. Carry
+                // the live counter (including body writes) into the next one
+                // before the increment, just as on a normal fall-through.
+                if (counter_name && ctx->current_scope->env_slots) {
+                    const char *env = ctx->shared_env_name;
+                    int slot = shared_env_get_index(ctx, counter_name);
+                    char *counter = codegen_sanitize_ident(counter_name);
+                    codegen_writeln(ctx, "hml_release(&%s);", counter);
+                    codegen_writeln(ctx, "%s = hml_closure_env_get(%s, %d);", counter, env, slot);
+                    codegen_writeln(ctx, "hml_closure_env_release(%s);", env);
+                    codegen_writeln(ctx, "%s = hml_closure_env_new_with_parent(%d, %s);",
+                                    env, ctx->shared_env_num_vars,
+                                    ctx->current_scope->parent_env_name ? ctx->current_scope->parent_env_name : "NULL");
+                    codegen_sync_captured_var(ctx, counter_name, counter);
+                    free(counter);
+                }
                 // Increment. Set the error line to the increment's own line
                 // first: a throwing increment (e.g. i32 overflow) would
                 // otherwise report the line of the last body statement.
@@ -1291,14 +1303,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "}");
                 // Release for-loop locals (counter, etc.) before closing wrapper
-                for (int i = for_locals_start; i < ctx->num_locals; i++) {
-                    if (!ctx->local_needs_cleanup[i]) continue;
-                    if (!ctx->local_vars[i]) continue;
-                    char *safe = ctx->local_is_raw[i] ? strdup(ctx->local_vars[i])
-                                                      : codegen_sanitize_ident(ctx->local_vars[i]);
-                    codegen_writeln(ctx, "hml_release(&%s);", safe);
-                    free(safe);
-                }
+                codegen_release_locals_range(ctx, for_locals_start, ctx->num_locals);
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "}");
                 // Restore num_locals so outer scope doesn't see for-loop vars
@@ -1488,14 +1493,18 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             free(str_pos_var);
 
             // Keep the shared environment current for captured loop variables
+            codegen_push_loop_body(ctx);
+            int iteration_start = ctx->num_locals;
             if (stmt->as.for_in.key_var) {
+                codegen_bind_block_capture(ctx, stmt->as.for_in.key_var);
                 codegen_sync_captured_var(ctx, stmt->as.for_in.key_var, safe_key_var);
             }
+            codegen_bind_block_capture(ctx, stmt->as.for_in.value_var);
             codegen_sync_captured_var(ctx, stmt->as.for_in.value_var, safe_value_var);
 
             // Generate body
-            codegen_push_loop_body(ctx);
             codegen_stmt(ctx, stmt->as.for_in.body);
+            codegen_release_locals_range(ctx, iteration_start, ctx->num_locals);
             codegen_pop_loop_body(ctx);
 
             // Continue label - continue jumps here to release variables and increment
@@ -1576,14 +1585,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             // Release block-scoped boxed locals before exiting the C block.
             // Skip if terminated (return/break/continue already handled cleanup).
             if (!block_terminated) {
-                for (int i = block_locals_start; i < ctx->num_locals; i++) {
-                    if (!ctx->local_needs_cleanup[i]) continue;
-                    if (!ctx->local_vars[i]) continue;
-                    char *safe = ctx->local_is_raw[i] ? strdup(ctx->local_vars[i])
-                                                      : codegen_sanitize_ident(ctx->local_vars[i]);
-                    codegen_writeln(ctx, "hml_release(&%s);", safe);
-                    free(safe);
-                }
+                codegen_release_locals_range(ctx, block_locals_start, ctx->num_locals);
             }
 
             // Restore num_locals so outer scopes don't see block-scoped locals.
@@ -2631,4 +2633,5 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             codegen_error(ctx, stmt->line, "unsupported statement type %d", stmt->type);
             break;
     }
+    if (scan_block) shared_env_clear(ctx);
 }

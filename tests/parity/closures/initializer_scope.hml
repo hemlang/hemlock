@@ -1,0 +1,32 @@
+fn run(f) { return f(); }
+
+fn test_env() {
+    if (true) {
+        let v = 1;
+        run(fn() { return v; });
+    }
+    let v = 2;
+    print(v);
+}
+test_env();
+
+// The closure escapes. A sibling declaration must leave its slot intact.
+fn siblings() {
+    let saved = [];
+    {
+        let v = 1;
+        saved.push(fn() { return v; });
+        { let v = 2; print(v); }
+        print(saved[0]());
+    }
+    { let v = 3; print(v); }
+    print(saved[0]());
+}
+siblings();
+
+if (true) {
+    let value = 1;
+    run(fn() { return value; });
+}
+let value = 2;
+print(value);

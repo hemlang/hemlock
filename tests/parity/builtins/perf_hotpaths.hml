@@ -1,0 +1,122 @@
+// Regression coverage for the runtime and stdlib hot paths (#729).
+import { stringify, parse } from "@stdlib/json";
+import { compress, decompress, gzip, gunzip } from "@stdlib/compression";
+import {
+    read_u16_le, read_u16_be, write_u16_le, write_u16_be,
+    read_u32_le, read_u32_be, write_u32_le, write_u32_be,
+    read_u64_le, read_u64_be, write_u64_le, write_u64_be
+} from "@stdlib/bytes";
+
+let ascii = "abcd".repeat(4096);
+let sum = 0;
+for (let i = 0; i < 16384; i++) {
+    sum += i32(ascii[i]);
+}
+print(sum);
+print(ascii.char_at(16383));
+print(ascii.substr(16381, 99));
+print(ascii.slice(16379, 16382));
+let mixed = "aé中😀z";
+print(mixed[3]);
+print(mixed.char_at(1));
+print(mixed.substr(1, 3));
+print(mixed.slice(2, 4));
+assert(mixed.slice(4, 2) == "", "empty slice");
+
+for (s in ["", "hello", mixed, "x".repeat(23), "x".repeat(24), ascii]) {
+    let copy = s.to_bytes().to_string();
+    assert(copy.byte_length == s.byte_length && copy == s, "buffer round-trip");
+}
+let raw = buffer(3);
+raw[0] = 65;
+raw[1] = 0;
+raw[2] = 66;
+let binary = raw.to_string();
+assert(binary.byte_length == 3 && binary.byte_at(2) == 66, "embedded NUL");
+print(stringify(binary.slice(0, 3)));
+let edited = ascii.substr(0, 24);
+edited[1] = '中';
+edited[1] = 'b';
+assert(edited == ascii.slice(0, 24), "resize a copied string");
+
+let escaped = "é😀\"\\\n\r\t\x08\x0c\x01\x1f";
+print(stringify(escaped));
+print(stringify({ z: [true, null, { msg: escaped }], a: 3 }));
+print(stringify([1, [], {}, false]));
+for (v in [null, true, false, 42, -3.5, 1.0]) {
+    print(stringify(v));
+}
+let controls = "\x01".repeat(42) + "tail after control escapes";
+assert(parse(stringify(controls)) == controls, "expanded control escapes");
+assert(parse(stringify([controls]))[0] == controls, "nested control escapes");
+for (bad in [0.0 / 0.0, 1.0 / 0.0, [1.0 / 0.0]]) {
+    try { print(stringify(bad)); } catch (e) { print(e); }
+}
+let cycle = {};
+cycle.self_ref = cycle;
+try { print(stringify(cycle)); } catch (e) { print(e); }
+cycle.self_ref = null;
+
+// Offset 1 is deliberately unaligned. Cross-check the free functions,
+// buffer methods, and the actual byte order.
+let b = buffer(9);
+let wide = u64(0x0102030405060708);
+write_u16_le(b, 1, 0x1234);
+assert(read_u16_le(b, 1) == 0x1234 && b.read_u16_be(1) == 0x3412, "u16 LE");
+write_u16_be(b, 1, 0x1234);
+assert(read_u16_be(b, 1) == 0x1234 && b.read_u16_le(1) == 0x3412, "u16 BE");
+write_u32_le(b, 1, 0x12345678);
+assert(read_u32_le(b, 1) == 0x12345678 && b[1] == 0x78, "u32 LE");
+write_u32_be(b, 1, 0x12345678);
+assert(read_u32_be(b, 1) == 0x12345678 && b[1] == 0x12, "u32 BE");
+write_u64_le(b, 1, wide);
+assert(read_u64_le(b, 1) == wide && b[1] == 8, "u64 LE");
+write_u64_be(b, 1, wide);
+assert(read_u64_be(b, 1) == wide && b[1] == 1, "u64 BE");
+b.write_i16_le(1, -1234);
+assert(b.read_i16_le(1) == -1234, "i16 LE");
+b.write_i16_be(1, -1234);
+assert(b.read_i16_be(1) == -1234, "i16 BE");
+b.write_i32_le(1, -1234567);
+assert(b.read_i32_le(1) == -1234567, "i32 LE");
+b.write_i32_be(1, -1234567);
+assert(b.read_i32_be(1) == -1234567, "i32 BE");
+b.write_i64_le(1, -9876543210);
+assert(b.read_i64_le(1) == -9876543210, "i64 LE");
+b.write_i64_be(1, -9876543210);
+assert(b.read_i64_be(1) == -9876543210, "i64 BE");
+b.write_f32_le(1, 1.25);
+assert(b.read_f32_le(1) == 1.25 && b[4] == 0x3f, "f32 LE");
+b.write_f32_be(1, 1.25);
+assert(b.read_f32_be(1) == 1.25 && b[1] == 0x3f, "f32 BE");
+b.write_f64_le(1, -2.5);
+assert(b.read_f64_le(1) == -2.5 && b[8] == 0xc0, "f64 LE");
+b.write_f64_be(1, -2.5);
+assert(b.read_f64_be(1) == -2.5 && b[1] == 0xc0, "f64 BE");
+print("byte order ok");
+
+for (level in [-1, 0, 1, 6, 9, 1]) {
+    for (input in [ascii, "", mixed, binary]) {
+        let z = compress(input, level);
+        let gz = gzip(input, level);
+        let limit = input.byte_length + 1;
+        let plain = decompress(z, limit);
+        let unzipped = gunzip(gz, limit);
+        assert(plain == input && plain.byte_length == input.byte_length, "zlib");
+        assert(unzipped == input && unzipped.byte_length == input.byte_length, "gzip");
+    }
+}
+let packed = gzip(ascii);
+try { gunzip(packed, 5); } catch (e) { print("size limit enforced"); }
+assert(gunzip(packed, ascii.byte_length) == ascii, "inflate after failure");
+print("compression ok");
+
+let channels = [];
+for (let i = 0; i < 17; i++) {
+    channels.push(channel(1));
+    if (i == 15 || i == 16) {
+        channels[i].send(i);
+        print(select(channels, 100).value);
+    }
+}
+for (ch in channels) { ch.close(); }
