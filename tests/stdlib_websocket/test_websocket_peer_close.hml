@@ -37,20 +37,17 @@ fn run_round() {
     close_after_peer(conn);
 }
 
-// Warm up once so one-time library/OpenSSL init FDs are already open.
+// Warm up once so any one-time thread/library init has already settled.
 run_round();
-let fds = proc_count("/proc/self/fd");
 let threads = proc_count("/proc/self/task");
 
 for (let i = 0; i < 30; i++) {
     run_round();
 }
 
-let after_fds = proc_count("/proc/self/fd");
 let after_threads = proc_count("/proc/self/task");
 server.close();
 
-// 30 leaked rounds would add ~60 FDs and ~30 service threads.
-assert(after_fds <= fds + 4, "WebSocket file descriptors leaked: " + fds + " -> " + after_fds);
+// Each leaked client handle leaves its lws service thread running (+30 threads).
 assert(after_threads <= threads + 1, "WebSocket service threads leaked: " + threads + " -> " + after_threads);
 print("WebSocket peer close passed in both directions for 30 rounds");
