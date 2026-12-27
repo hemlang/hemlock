@@ -97,10 +97,11 @@ export fn WebSocket(url: string) {
 			return message;
 		},
 		close: fn() {
-
-			if (!self.closed) {
-				__lws_ws_close(self.handle);
+			// recv() can mark the peer closed while we still own the handle.
+			if (self.handle != null) {
 				self.closed = true;
+				__lws_ws_close(self.handle);
+				self.handle = null;
 			}
 		},
 	};
@@ -194,10 +195,11 @@ export fn WebSocketServer(host: string, port: i32) {
 					return message;
 				},
 				close: fn() {
-
-					if (!self.closed) {
-						__lws_ws_close(self.handle);
+					// A peer disconnect still leaves the accepted handle to release.
+					if (self.handle != null) {
 						self.closed = true;
+						__lws_ws_close(self.handle);
+						self.handle = null;
 					}
 				},
 			};
