@@ -1,0 +1,37 @@
+fn loops() {
+    let reads = [];
+    let bumps = [];
+    let total = 0;
+    let k = 0;
+    while (k < 2) {
+        let x = k * 10;
+        reads.push(fn() { return x; });
+        let bump = fn() { x++; total++; };
+        bumps.push(bump);
+        bump();
+        print(x);
+        k++;
+    }
+    bumps[0]();
+    print(reads[0]());
+    print(reads[1]());
+    print(total);
+
+    let fns = [];
+    for (let i = 0; i < 3; i++) {
+        let copy = i;
+        fns.push(fn() { return copy + i; });
+    }
+    print(fns[0]());
+    print(fns[1]());
+    print(fns[2]());
+
+    let forin_fns = [];
+    for (let item in [10, 20, 30]) {
+        if (item == 20) { continue; }
+        forin_fns.push(fn() { return item; });
+    }
+    print(forin_fns[0]());
+    print(forin_fns[1]());
+}
+loops();

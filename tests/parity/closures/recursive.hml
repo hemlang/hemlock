@@ -1,0 +1,14 @@
+fn factorial(n) {
+    let f = fn(k) {
+        if (k <= 1) { return 1; }
+        return k * f(k - 1);
+    };
+    return f(n);
+}
+print(factorial(5));
+
+let sum = fn(n) {
+    if (n == 0) { return 0; }
+    return n + sum(n - 1);
+};
+print(sum(5));

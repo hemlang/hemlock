@@ -1,0 +1,39 @@
+fn blocks() {
+    try {
+        let count = 0;
+        let on_error = fn() { count = count + 1; };
+        on_error();
+        print(count);
+    } catch (e) { print(e); }
+
+    if (true) {
+        let count = 10;
+        let inc = fn() { count++; };
+        inc();
+        // Creating another closure must not undo the first one's write.
+        let read = fn() { return count; };
+        print(read());
+        count = 20;
+        inc();
+        print(read());
+        print(count);
+    }
+
+    let outer = 1;
+    {
+        let inner = 2;
+        let add = fn() { inner = inner + outer; outer++; };
+        add();
+        print(inner);
+    }
+    print(outer);
+}
+blocks();
+
+// Top-level blocks have no enclosing function environment.
+{
+    let n = 4;
+    let bump = fn() { n++; };
+    bump();
+    print(n);
+}
