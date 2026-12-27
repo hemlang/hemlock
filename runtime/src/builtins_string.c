@@ -15,6 +15,7 @@
 
 #include "hemlock_alloc.h"
 #include "builtins_internal.h"
+#include "byteorder.h"
 #include "utf8.h"
 
 // ========== STRING METHODS ==========
@@ -44,6 +45,18 @@ HmlValue hml_string_byte_length(HmlValue str) {
     return hml_val_i32(str.as.as_string->length);
 }
 
+// Caller has validated idx against the cached codepoint count. Equal
+// lengths mean every byte starts a codepoint. Malformed high bytes still
+// need UTF-8 decoding so they yield the replacement character.
+static inline HmlValue string_rune_at_index(HmlString *s, int idx, int char_len) {
+    if (char_len == s->length) {
+        unsigned char c = (unsigned char)s->data[idx];
+        return hml_val_rune(c < 0x80 ? c : hml_utf8_decode_at(s->data, idx));
+    }
+    int pos = hml_utf8_byte_offset(s->data, s->length, idx);
+    return hml_val_rune(hml_utf8_decode_at(s->data, pos));
+}
+
 HmlValue hml_string_char_at(HmlValue str, HmlValue index) {
     if (str.type != HML_VAL_STRING || !str.as.as_string) {
         return hml_val_null();
@@ -57,16 +70,7 @@ HmlValue hml_string_char_at(HmlValue str, HmlValue index) {
         hml_runtime_error("char_at() index %d out of bounds (length=%d)", idx, char_len);
     }
 
-    // O(1) fast path for pure-ASCII strings (codepoint index == byte offset)
-    if (char_len == s->length) {
-        return hml_val_rune((uint32_t)(unsigned char)s->data[idx]);
-    }
-
-    // Find byte offset of the character and decode the codepoint
-    int byte_pos = hml_utf8_byte_offset(s->data, s->length, idx);
-    uint32_t codepoint = hml_utf8_decode_at(s->data, byte_pos);
-
-    return hml_val_rune(codepoint);
+    return string_rune_at_index(s, idx, char_len);
 }
 
 HmlValue hml_string_byte_at(HmlValue str, HmlValue index) {
@@ -79,6 +83,18 @@ HmlValue hml_string_byte_at(HmlValue str, HmlValue index) {
         hml_runtime_error("byte_at() index %d out of bounds (byte_length=%d)", idx, s->length);
     }
     return hml_val_u8((uint8_t)s->data[idx]);
+}
+
+// Both endpoints have already been clamped in codepoint units.
+static HmlValue string_range(HmlString *s, int char_len, int start, int count) {
+    int offset = start, bytes = count;
+    if (char_len != s->length) {
+        offset = hml_utf8_byte_offset(s->data, s->length, start);
+        bytes = hml_utf8_byte_offset(s->data + offset, s->length - offset, count);
+    }
+    HmlValue result = hml_val_string_n(s->data + offset, bytes);
+    atomic_store_explicit(&result.as.as_string->char_length, count, memory_order_relaxed);
+    return result;
 }
 
 // substr/slice operate on codepoint positions, not bytes (mirrors the
@@ -98,22 +114,7 @@ HmlValue hml_string_substr(HmlValue str, HmlValue start, HmlValue length) {
     if (len < 0) len = 0;
     if (len > char_len - start_idx) len = char_len - start_idx;
 
-    int start_byte, end_byte;
-    if (char_len == s->length) {
-        // Pure-ASCII O(1) fast path
-        start_byte = start_idx;
-        end_byte = start_idx + len;
-    } else {
-        start_byte = hml_utf8_byte_offset(s->data, s->length, start_idx);
-        end_byte = start_byte + hml_utf8_byte_offset(s->data + start_byte, s->length - start_byte, len);
-    }
-    int byte_len = end_byte - start_byte;
-
-    char *result = malloc(byte_len + 1);
-    if (!result) hml_runtime_error("substr() out of memory");
-    memcpy(result, s->data + start_byte, byte_len);
-    result[byte_len] = '\0';
-    return hml_val_string_owned(result, byte_len, byte_len + 1);
+    return string_range(s, char_len, start_idx, len);
 }
 
 HmlValue hml_string_substr_from(HmlValue str, HmlValue start) {
@@ -136,22 +137,7 @@ HmlValue hml_string_slice(HmlValue str, HmlValue start, HmlValue end) {
     if (end_idx < start_idx) end_idx = start_idx;
     if (end_idx > char_len) end_idx = char_len;
 
-    int start_byte, end_byte;
-    if (char_len == s->length) {
-        // Pure-ASCII O(1) fast path
-        start_byte = start_idx;
-        end_byte = end_idx;
-    } else {
-        start_byte = hml_utf8_byte_offset(s->data, s->length, start_idx);
-        end_byte = start_byte + hml_utf8_byte_offset(s->data + start_byte, s->length - start_byte, end_idx - start_idx);
-    }
-    int byte_len = end_byte - start_byte;
-
-    char *result = malloc(byte_len + 1);
-    if (!result) hml_runtime_error("slice() out of memory");
-    memcpy(result, s->data + start_byte, byte_len);
-    result[byte_len] = '\0';
-    return hml_val_string_owned(result, byte_len, byte_len + 1);
+    return string_range(s, char_len, start_idx, end_idx - start_idx);
 }
 
 HmlValue hml_string_find(HmlValue str, HmlValue needle) {
@@ -686,8 +672,7 @@ HmlValue hml_string_index(HmlValue str, HmlValue index) {
         hml_runtime_error_loc("String index %d out of bounds (length=%d)", idx, char_len);
     }
 
-    int byte_pos = hml_utf8_byte_offset(s->data, s->length, idx);
-    return hml_val_rune(hml_utf8_decode_at(s->data, byte_pos));
+    return string_rune_at_index(s, idx, char_len);
 }
 
 // ========== UTF-8 HELPERS ==========
@@ -740,7 +725,7 @@ void hml_string_index_assign(HmlValue str, HmlValue index, HmlValue val) {
     if (idx < 0 || idx >= char_len) {
         hml_runtime_error("String index %d out of bounds (length %d)", idx, char_len);
     }
-    idx = hml_utf8_byte_offset(s->data, s->length, idx);
+    if (char_len != s->length) idx = hml_utf8_byte_offset(s->data, s->length, idx);
 
     // Calculate bytes needed for new rune and current character at position
     int new_len = hml_utf8_encode_len(rune_val);
@@ -758,16 +743,15 @@ void hml_string_index_assign(HmlValue str, HmlValue index, HmlValue val) {
         // Different size - need to resize string
         int new_total = s->length - old_len + new_len;
 
-        // Check if we can keep using SSO
-        if (new_total <= HML_SSO_THRESHOLD && s->is_sso) {
-            // Stay in SSO mode - shift data in inline buffer
+        // Inline and trailing storage can both be edited in place.
+        if (s->is_sso && new_total < s->capacity) {
             int suffix_start = idx + old_len;
             int suffix_len = s->length - suffix_start;
             if (suffix_len > 0) {
-                memmove(s->inline_data + idx + new_len, s->inline_data + suffix_start, suffix_len);
+                memmove(s->data + idx + new_len, s->data + suffix_start, suffix_len);
             }
-            hml_utf8_encode(rune_val, s->inline_data + idx);
-            s->inline_data[new_total] = '\0';
+            hml_utf8_encode(rune_val, s->data + idx);
+            s->data[new_total] = '\0';
             s->length = new_total;
             s->char_length = -1;
         } else {
@@ -814,15 +798,7 @@ void hml_string_index_assign_var(HmlValue *slot, HmlValue index, HmlValue val) {
     if (slot && slot->type == HML_VAL_STRING && slot->as.as_string &&
         atomic_load(&slot->as.as_string->ref_count) >= HML_REFCOUNT_IMMORTAL_MIN) {
         HmlString *s = slot->as.as_string;
-        char *copy = malloc((size_t)s->length + 1);
-        if (!copy) {
-            hml_runtime_error("Out of memory copying string for mutation");
-        }
-        memcpy(copy, s->data, (size_t)s->length);
-        copy[s->length] = '\0';
-        // hml_val_string_owned never returns a pooled entry. The immortal
-        // source needs (and must have) no release.
-        *slot = hml_val_string_owned(copy, s->length, s->length + 1);
+        *slot = hml_val_string_n(s->data, s->length);
     }
     hml_string_index_assign(*slot, index, val);
 }
@@ -852,14 +828,7 @@ HmlValue hml_string_rune_at(HmlValue str, HmlValue index) {
         return hml_val_null();
     }
 
-    // O(1) fast path for pure-ASCII strings (makes `for (let c in ascii_str)` O(N))
-    if (char_len == s->length) {
-        return hml_val_rune((uint32_t)(unsigned char)s->data[idx]);
-    }
-
-    // Same navigation as s[i] / char_at
-    int byte_pos = hml_utf8_byte_offset(s->data, s->length, idx);
-    return hml_val_rune(hml_utf8_decode_at(s->data, byte_pos));
+    return string_rune_at_index(s, idx, char_len);
 }
 
 // Decode the rune at *byte_pos and advance *byte_pos to the next codepoint in O(1).
@@ -928,16 +897,10 @@ HmlValue hml_string_to_bytes(HmlValue str) {
     }
 
     HmlString *s = str.as.as_string;
-    HmlBuffer *buf = hml_xcalloc(1, sizeof(HmlBuffer));
-    buf->data = hml_xmalloc(s->length);
-    memcpy(buf->data, s->data, s->length);
-    buf->length = s->length;
-    buf->capacity = s->length;
-    buf->ref_count = 1;
-    atomic_store(&buf->freed, 0);
-    buf->parent = NULL;
-
-    return (HmlValue){ .type = HML_VAL_BUFFER, .as.as_buffer = buf };
+    HmlValue result = hml_val_buffer_uninit(s->length);
+    if (result.type != HML_VAL_BUFFER) hml_runtime_error("to_bytes() out of memory");
+    if (s->length) memcpy(result.as.as_buffer->data, s->data, s->length);
+    return result;
 }
 
 // ========== BUFFER OPERATIONS ==========
@@ -1037,15 +1000,7 @@ HmlValue hml_buffer_to_string(HmlValue buf) {
     }
 
     HmlBuffer *b = buf.as.as_buffer;
-    char *str_data = malloc(b->length + 1);
-    if (!str_data) {
-        hml_runtime_error("Failed to allocate string for buffer to_string");
-    }
-    memcpy(str_data, b->data, b->length);
-    str_data[b->length] = '\0';
-    HmlValue result = hml_val_string(str_data);
-    free(str_data);
-    return result;
+    return hml_val_string_n(b->data, b->length);
 }
 
 // ========== Buffer Typed Read/Write Methods ==========
@@ -1097,9 +1052,7 @@ void hml_buffer_write_u16_le(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "write_u16_le");
     uint16_t v = (uint16_t)hml_to_i32(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)(v & 0xFF);
-    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    hml_store_u16((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_u16_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1108,9 +1061,7 @@ void hml_buffer_write_u16_be(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "write_u16_be");
     uint16_t v = (uint16_t)hml_to_i32(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)((v >> 8) & 0xFF);
-    p[1] = (uint8_t)(v & 0xFF);
+    hml_store_u16((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 void hml_buffer_write_i16_le(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1119,9 +1070,7 @@ void hml_buffer_write_i16_le(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "write_i16_le");
     uint16_t v = (uint16_t)(int16_t)hml_to_i32(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)(v & 0xFF);
-    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    hml_store_u16((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_i16_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1130,9 +1079,7 @@ void hml_buffer_write_i16_be(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "write_i16_be");
     uint16_t v = (uint16_t)(int16_t)hml_to_i32(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)((v >> 8) & 0xFF);
-    p[1] = (uint8_t)(v & 0xFF);
+    hml_store_u16((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 // --- 32-bit write methods ---
@@ -1143,11 +1090,7 @@ void hml_buffer_write_u32_le(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "write_u32_le");
     uint32_t v = (uint32_t)hml_to_i64(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)(v & 0xFF);
-    p[1] = (uint8_t)((v >> 8) & 0xFF);
-    p[2] = (uint8_t)((v >> 16) & 0xFF);
-    p[3] = (uint8_t)((v >> 24) & 0xFF);
+    hml_store_u32((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_u32_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1156,11 +1099,7 @@ void hml_buffer_write_u32_be(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "write_u32_be");
     uint32_t v = (uint32_t)hml_to_i64(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)((v >> 24) & 0xFF);
-    p[1] = (uint8_t)((v >> 16) & 0xFF);
-    p[2] = (uint8_t)((v >> 8) & 0xFF);
-    p[3] = (uint8_t)(v & 0xFF);
+    hml_store_u32((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 void hml_buffer_write_i32_le(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1169,11 +1108,7 @@ void hml_buffer_write_i32_le(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "write_i32_le");
     uint32_t v = (uint32_t)hml_to_i32(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)(v & 0xFF);
-    p[1] = (uint8_t)((v >> 8) & 0xFF);
-    p[2] = (uint8_t)((v >> 16) & 0xFF);
-    p[3] = (uint8_t)((v >> 24) & 0xFF);
+    hml_store_u32((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_i32_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1182,11 +1117,7 @@ void hml_buffer_write_i32_be(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "write_i32_be");
     uint32_t v = (uint32_t)hml_to_i32(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)((v >> 24) & 0xFF);
-    p[1] = (uint8_t)((v >> 16) & 0xFF);
-    p[2] = (uint8_t)((v >> 8) & 0xFF);
-    p[3] = (uint8_t)(v & 0xFF);
+    hml_store_u32((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 // --- 64-bit write methods ---
@@ -1197,8 +1128,7 @@ void hml_buffer_write_i64_le(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "write_i64_le");
     uint64_t v = (uint64_t)hml_to_i64(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    hml_store_u64((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_i64_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1207,8 +1137,7 @@ void hml_buffer_write_i64_be(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "write_i64_be");
     uint64_t v = (uint64_t)hml_to_i64(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    for (int i = 0; i < 8; i++) p[7 - i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    hml_store_u64((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 void hml_buffer_write_u64_le(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1217,8 +1146,7 @@ void hml_buffer_write_u64_le(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "write_u64_le");
     uint64_t v = (uint64_t)hml_to_i64(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    hml_store_u64((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_u64_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1227,8 +1155,7 @@ void hml_buffer_write_u64_be(HmlValue buf, HmlValue offset, HmlValue value) {
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "write_u64_be");
     uint64_t v = (uint64_t)hml_to_i64(value);
-    uint8_t *p = (uint8_t *)b->data + off;
-    for (int i = 0; i < 8; i++) p[7 - i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    hml_store_u64((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 // --- Float write methods ---
@@ -1241,11 +1168,7 @@ void hml_buffer_write_f32_le(HmlValue buf, HmlValue offset, HmlValue value) {
     float f = (float)hml_to_f64(value);
     uint32_t v;
     memcpy(&v, &f, 4);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)(v & 0xFF);
-    p[1] = (uint8_t)((v >> 8) & 0xFF);
-    p[2] = (uint8_t)((v >> 16) & 0xFF);
-    p[3] = (uint8_t)((v >> 24) & 0xFF);
+    hml_store_u32((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_f32_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1256,11 +1179,7 @@ void hml_buffer_write_f32_be(HmlValue buf, HmlValue offset, HmlValue value) {
     float f = (float)hml_to_f64(value);
     uint32_t v;
     memcpy(&v, &f, 4);
-    uint8_t *p = (uint8_t *)b->data + off;
-    p[0] = (uint8_t)((v >> 24) & 0xFF);
-    p[1] = (uint8_t)((v >> 16) & 0xFF);
-    p[2] = (uint8_t)((v >> 8) & 0xFF);
-    p[3] = (uint8_t)(v & 0xFF);
+    hml_store_u32((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 void hml_buffer_write_f64_le(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1271,8 +1190,7 @@ void hml_buffer_write_f64_le(HmlValue buf, HmlValue offset, HmlValue value) {
     double d = hml_to_f64(value);
     uint64_t v;
     memcpy(&v, &d, 8);
-    uint8_t *p = (uint8_t *)b->data + off;
-    for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    hml_store_u64((uint8_t *)b->data + off, v, __ORDER_LITTLE_ENDIAN__);
 }
 
 void hml_buffer_write_f64_be(HmlValue buf, HmlValue offset, HmlValue value) {
@@ -1283,8 +1201,7 @@ void hml_buffer_write_f64_be(HmlValue buf, HmlValue offset, HmlValue value) {
     double d = hml_to_f64(value);
     uint64_t v;
     memcpy(&v, &d, 8);
-    uint8_t *p = (uint8_t *)b->data + off;
-    for (int i = 0; i < 8; i++) p[7 - i] = (uint8_t)((v >> (i * 8)) & 0xFF);
+    hml_store_u64((uint8_t *)b->data + off, v, __ORDER_BIG_ENDIAN__);
 }
 
 // --- write_bytes(offset, src_buffer, len) ---
@@ -1334,8 +1251,7 @@ HmlValue hml_buffer_read_u16_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "read_u16_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint16_t v = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+    uint16_t v = hml_load_u16((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     return hml_val_u16(v);
 }
 
@@ -1344,8 +1260,7 @@ HmlValue hml_buffer_read_u16_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "read_u16_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint16_t v = ((uint16_t)p[0] << 8) | (uint16_t)p[1];
+    uint16_t v = hml_load_u16((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     return hml_val_u16(v);
 }
 
@@ -1354,8 +1269,7 @@ HmlValue hml_buffer_read_i16_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "read_i16_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint16_t v = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+    uint16_t v = hml_load_u16((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     return hml_val_i16((int16_t)v);
 }
 
@@ -1364,8 +1278,7 @@ HmlValue hml_buffer_read_i16_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 2, "read_i16_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint16_t v = ((uint16_t)p[0] << 8) | (uint16_t)p[1];
+    uint16_t v = hml_load_u16((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     return hml_val_i16((int16_t)v);
 }
 
@@ -1374,9 +1287,7 @@ HmlValue hml_buffer_read_u32_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "read_u32_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    uint32_t v = hml_load_u32((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     return hml_val_u32(v);
 }
 
@@ -1385,9 +1296,7 @@ HmlValue hml_buffer_read_u32_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "read_u32_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint32_t v = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-                 ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    uint32_t v = hml_load_u32((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     return hml_val_u32(v);
 }
 
@@ -1396,9 +1305,7 @@ HmlValue hml_buffer_read_i32_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "read_i32_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    uint32_t v = hml_load_u32((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     return hml_val_i32((int32_t)v);
 }
 
@@ -1407,9 +1314,7 @@ HmlValue hml_buffer_read_i32_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "read_i32_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint32_t v = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-                 ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    uint32_t v = hml_load_u32((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     return hml_val_i32((int32_t)v);
 }
 
@@ -1418,9 +1323,7 @@ HmlValue hml_buffer_read_i64_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "read_i64_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[i] << (i * 8));
+    uint64_t v = hml_load_u64((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     return hml_val_i64((int64_t)v);
 }
 
@@ -1429,9 +1332,7 @@ HmlValue hml_buffer_read_i64_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "read_i64_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[7 - i] << (i * 8));
+    uint64_t v = hml_load_u64((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     return hml_val_i64((int64_t)v);
 }
 
@@ -1440,9 +1341,7 @@ HmlValue hml_buffer_read_u64_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "read_u64_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[i] << (i * 8));
+    uint64_t v = hml_load_u64((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     return hml_val_u64(v);
 }
 
@@ -1451,9 +1350,7 @@ HmlValue hml_buffer_read_u64_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "read_u64_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[7 - i] << (i * 8));
+    uint64_t v = hml_load_u64((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     return hml_val_u64(v);
 }
 
@@ -1462,9 +1359,7 @@ HmlValue hml_buffer_read_f32_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "read_f32_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-                 ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    uint32_t v = hml_load_u32((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     float f;
     memcpy(&f, &v, 4);
     return hml_val_f32(f);
@@ -1475,9 +1370,7 @@ HmlValue hml_buffer_read_f32_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 4, "read_f32_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint32_t v = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-                 ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    uint32_t v = hml_load_u32((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     float f;
     memcpy(&f, &v, 4);
     return hml_val_f32(f);
@@ -1488,9 +1381,7 @@ HmlValue hml_buffer_read_f64_le(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "read_f64_le");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[i] << (i * 8));
+    uint64_t v = hml_load_u64((uint8_t *)b->data + off, __ORDER_LITTLE_ENDIAN__);
     double d;
     memcpy(&d, &v, 8);
     return hml_val_f64(d);
@@ -1501,9 +1392,7 @@ HmlValue hml_buffer_read_f64_be(HmlValue buf, HmlValue offset) {
     HmlBuffer *b = buf.as.as_buffer;
     int off = hml_to_i32(offset);
     buffer_bounds_check(b, off, 8, "read_f64_be");
-    uint8_t *p = (uint8_t *)b->data + off;
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[7 - i] << (i * 8));
+    uint64_t v = hml_load_u64((uint8_t *)b->data + off, __ORDER_BIG_ENDIAN__);
     double d;
     memcpy(&d, &v, 8);
     return hml_val_f64(d);
@@ -1520,7 +1409,7 @@ HmlValue hml_buffer_read_bytes(HmlValue buf, HmlValue offset, HmlValue len) {
         hml_runtime_error("read_bytes: length must be non-negative");
     }
     buffer_bounds_check(b, off, n, "read_bytes");
-    HmlValue result = hml_val_buffer(n);
+    HmlValue result = hml_val_buffer_uninit(n);
     if (result.type == HML_VAL_BUFFER && n > 0) {
         memcpy(result.as.as_buffer->data, (uint8_t *)b->data + off, n);
     }

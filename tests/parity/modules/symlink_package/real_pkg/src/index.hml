@@ -1,0 +1,6 @@
+import { foo } from "./sub.hml";
+
+print("package loaded");
+export fn answer() {
+    return foo() + 1;
+}

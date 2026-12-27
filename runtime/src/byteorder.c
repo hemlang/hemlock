@@ -6,6 +6,7 @@
  */
 
 #include "builtins_internal.h"
+#include "byteorder.h"
 
 // ========== CORE BYTE SWAP FUNCTIONS ==========
 
@@ -134,46 +135,32 @@ static inline uint8_t *byteorder_addr(HmlValue val, int offset, int access_size,
 
 HmlValue hml_read_u16_be(HmlValue ptr, HmlValue offset_val) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 2, "read_u16_be()");
-    uint16_t result = ((uint16_t)bytes[0] << 8) | (uint16_t)bytes[1];
-    return hml_val_u16(result);
+    return hml_val_u16(hml_load_u16(bytes, __ORDER_BIG_ENDIAN__));
 }
 
 HmlValue hml_read_u16_le(HmlValue ptr, HmlValue offset_val) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 2, "read_u16_le()");
-    uint16_t result = (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8);
-    return hml_val_u16(result);
+    return hml_val_u16(hml_load_u16(bytes, __ORDER_LITTLE_ENDIAN__));
 }
 
 HmlValue hml_read_u32_be(HmlValue ptr, HmlValue offset_val) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 4, "read_u32_be()");
-    uint32_t result = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
-                      ((uint32_t)bytes[2] << 8)  | (uint32_t)bytes[3];
-    return hml_val_u32(result);
+    return hml_val_u32(hml_load_u32(bytes, __ORDER_BIG_ENDIAN__));
 }
 
 HmlValue hml_read_u32_le(HmlValue ptr, HmlValue offset_val) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 4, "read_u32_le()");
-    uint32_t result = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
-                      ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
-    return hml_val_u32(result);
+    return hml_val_u32(hml_load_u32(bytes, __ORDER_LITTLE_ENDIAN__));
 }
 
 HmlValue hml_read_u64_be(HmlValue ptr, HmlValue offset_val) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 8, "read_u64_be()");
-    uint64_t result = ((uint64_t)bytes[0] << 56) | ((uint64_t)bytes[1] << 48) |
-                      ((uint64_t)bytes[2] << 40) | ((uint64_t)bytes[3] << 32) |
-                      ((uint64_t)bytes[4] << 24) | ((uint64_t)bytes[5] << 16) |
-                      ((uint64_t)bytes[6] << 8)  | (uint64_t)bytes[7];
-    return hml_val_u64(result);
+    return hml_val_u64(hml_load_u64(bytes, __ORDER_BIG_ENDIAN__));
 }
 
 HmlValue hml_read_u64_le(HmlValue ptr, HmlValue offset_val) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 8, "read_u64_le()");
-    uint64_t result = (uint64_t)bytes[0] | ((uint64_t)bytes[1] << 8) |
-                      ((uint64_t)bytes[2] << 16) | ((uint64_t)bytes[3] << 24) |
-                      ((uint64_t)bytes[4] << 32) | ((uint64_t)bytes[5] << 40) |
-                      ((uint64_t)bytes[6] << 48) | ((uint64_t)bytes[7] << 56);
-    return hml_val_u64(result);
+    return hml_val_u64(hml_load_u64(bytes, __ORDER_LITTLE_ENDIAN__));
 }
 
 // ========== ENDIAN-AWARE BUFFER WRITE ==========
@@ -181,64 +168,42 @@ HmlValue hml_read_u64_le(HmlValue ptr, HmlValue offset_val) {
 HmlValue hml_write_u16_be(HmlValue ptr, HmlValue offset_val, HmlValue value) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 2, "write_u16_be()");
     uint16_t val = (uint16_t)hml_to_i32(value);
-    bytes[0] = (uint8_t)(val >> 8);
-    bytes[1] = (uint8_t)(val & 0xFF);
+    hml_store_u16(bytes, val, __ORDER_BIG_ENDIAN__);
     return hml_val_null();
 }
 
 HmlValue hml_write_u16_le(HmlValue ptr, HmlValue offset_val, HmlValue value) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 2, "write_u16_le()");
     uint16_t val = (uint16_t)hml_to_i32(value);
-    bytes[0] = (uint8_t)(val & 0xFF);
-    bytes[1] = (uint8_t)(val >> 8);
+    hml_store_u16(bytes, val, __ORDER_LITTLE_ENDIAN__);
     return hml_val_null();
 }
 
 HmlValue hml_write_u32_be(HmlValue ptr, HmlValue offset_val, HmlValue value) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 4, "write_u32_be()");
     uint32_t val = (uint32_t)hml_to_i32(value);
-    bytes[0] = (uint8_t)(val >> 24);
-    bytes[1] = (uint8_t)(val >> 16);
-    bytes[2] = (uint8_t)(val >> 8);
-    bytes[3] = (uint8_t)(val & 0xFF);
+    hml_store_u32(bytes, val, __ORDER_BIG_ENDIAN__);
     return hml_val_null();
 }
 
 HmlValue hml_write_u32_le(HmlValue ptr, HmlValue offset_val, HmlValue value) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 4, "write_u32_le()");
     uint32_t val = (uint32_t)hml_to_i32(value);
-    bytes[0] = (uint8_t)(val & 0xFF);
-    bytes[1] = (uint8_t)(val >> 8);
-    bytes[2] = (uint8_t)(val >> 16);
-    bytes[3] = (uint8_t)(val >> 24);
+    hml_store_u32(bytes, val, __ORDER_LITTLE_ENDIAN__);
     return hml_val_null();
 }
 
 HmlValue hml_write_u64_be(HmlValue ptr, HmlValue offset_val, HmlValue value) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 8, "write_u64_be()");
     uint64_t val = (uint64_t)hml_to_i64(value);
-    bytes[0] = (uint8_t)(val >> 56);
-    bytes[1] = (uint8_t)(val >> 48);
-    bytes[2] = (uint8_t)(val >> 40);
-    bytes[3] = (uint8_t)(val >> 32);
-    bytes[4] = (uint8_t)(val >> 24);
-    bytes[5] = (uint8_t)(val >> 16);
-    bytes[6] = (uint8_t)(val >> 8);
-    bytes[7] = (uint8_t)(val & 0xFF);
+    hml_store_u64(bytes, val, __ORDER_BIG_ENDIAN__);
     return hml_val_null();
 }
 
 HmlValue hml_write_u64_le(HmlValue ptr, HmlValue offset_val, HmlValue value) {
     uint8_t *bytes = byteorder_addr(ptr, hml_to_i32(offset_val), 8, "write_u64_le()");
     uint64_t val = (uint64_t)hml_to_i64(value);
-    bytes[0] = (uint8_t)(val & 0xFF);
-    bytes[1] = (uint8_t)(val >> 8);
-    bytes[2] = (uint8_t)(val >> 16);
-    bytes[3] = (uint8_t)(val >> 24);
-    bytes[4] = (uint8_t)(val >> 32);
-    bytes[5] = (uint8_t)(val >> 40);
-    bytes[6] = (uint8_t)(val >> 48);
-    bytes[7] = (uint8_t)(val >> 56);
+    hml_store_u64(bytes, val, __ORDER_LITTLE_ENDIAN__);
     return hml_val_null();
 }
 
