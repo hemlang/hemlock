@@ -1,0 +1,4 @@
+print("sub loaded");
+export fn foo() {
+    return 41;
+}
