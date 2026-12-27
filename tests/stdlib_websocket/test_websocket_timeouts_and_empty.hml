@@ -1,0 +1,84 @@
+// Regression tests for #728: WebSocket condvar wakeups, timeout edge cases,
+// empty binary frames, and last-message delivery before peer close.
+import { WebSocket, WebSocketServer } from "@stdlib/websocket";
+import { time_ms, sleep } from "@stdlib/time";
+import { get_pid } from "@stdlib/process";
+
+let port = 28000 + (get_pid() % 10000);
+let url = "ws://127.0.0.1:" + port;
+let server = WebSocketServer("127.0.0.1", port);
+
+// 1. Non-blocking accept(0) and short accept(5) return null promptly when idle.
+let t_acc0 = time_ms();
+assert(server.accept(0) == null, "accept(0) should return null without blocking");
+assert(time_ms() - t_acc0 < 500, "accept(0) blocked unexpectedly");
+
+let t_acc5 = time_ms();
+assert(server.accept(5) == null, "accept(5) should time out cleanly");
+assert(time_ms() - t_acc5 < 500, "accept(5) blocked unexpectedly");
+
+let client = WebSocket(url);
+let conn = server.accept(2000);
+assert(conn != null, "Server should accept client");
+
+// 2. Non-blocking recv(0) and sub-10ms recv(5) return null when empty.
+let t_recv0 = time_ms();
+assert(conn.recv(0) == null, "recv(0) should return null when empty");
+assert(time_ms() - t_recv0 < 500, "recv(0) blocked unexpectedly");
+
+let t_recv5 = time_ms();
+assert(conn.recv(5) == null, "recv(5) should time out cleanly");
+assert(time_ms() - t_recv5 < 500, "recv(5) blocked unexpectedly");
+
+// 3. Empty binary frame round-trip returns a 0-byte buffer.
+let empty_buf = "".to_bytes();
+assert(empty_buf.length == 0, "Expected 0-byte buffer");
+assert(client.send_binary(empty_buf), "send_binary(buffer(0)) should succeed");
+let empty_msg = conn.recv(2000);
+assert(empty_msg != null && empty_msg.type == "binary", "Expected binary message");
+assert(empty_msg.binary.length == 0, "Empty binary frame should have length 0, got " + empty_msg.binary.length);
+
+// 4. Queued messages are delivered by recv(0) and recv(5) without missing them.
+assert(client.send_text("queued-zero"), "send_text queued-zero");
+assert(client.send_text("queued-five"), "send_text queued-five");
+sleep(0.05);
+let got1 = conn.recv(0);
+assert(got1 != null && got1.type == "text" && got1.data == "queued-zero", "Expected queued-zero via recv(0)");
+let got2 = conn.recv(5);
+assert(got2 != null && got2.type == "text" && got2.data == "queued-five", "Expected queued-five via recv(5)");
+
+// 5. Fast loopback RTT: 50 binary ping-pong round trips must beat the old 10ms polling floor.
+async fn echo_50(c) {
+    for (let i = 0; i < 50; i++) {
+        let m = c.recv(2000);
+        if (m == null || m.type != "binary") {
+            throw "Echo worker missed binary frame " + i;
+        }
+        c.send_binary(m.binary);
+    }
+}
+
+let echo_task = spawn(echo_50, conn);
+let payload = buffer(32);
+for (let i = 0; i < 32; i++) { payload[i] = i; }
+
+let t_rtt = time_ms();
+for (let i = 0; i < 50; i++) {
+    assert(client.send_binary(payload), "ping send failed");
+    let reply = client.recv(2000);
+    assert(reply != null && reply.type == "binary" && reply.binary.length == 32, "ping reply invalid");
+}
+let rtt_ms = time_ms() - t_rtt;
+join(echo_task);
+// Old 10ms polling needed >= 1000ms for 50 round trips (2 recvs per RTT).
+assert(rtt_ms < 500, "50 loopback RTTs took too long (" + rtt_ms + "ms); polling regression?");
+
+// 6. Last message delivered before peer close.
+assert(conn.send_text("goodbye"), "send final message");
+conn.close();
+let last = client.recv(2000);
+assert(last != null && last.type == "text" && last.data == "goodbye", "Final message before close lost");
+
+client.close();
+server.close();
+print("WebSocket timeouts, empty binary, and fast RTT passed (" + rtt_ms + "ms for 50 RTTs)");
