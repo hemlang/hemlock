@@ -832,6 +832,13 @@ HmlValue hml_convert_to_type(HmlValue val, HmlValueType target_type) {
             hml_runtime_error("Cannot convert %s to string", hml_type_name(val.type));
             return hml_val_null();
 
+        case HML_VAL_PTR:
+        case HML_VAL_BUFFER:
+        case HML_VAL_ARRAY:
+            hml_runtime_error("Cannot convert %s to %s",
+                    hml_type_name(val.type), hml_type_name(target_type));
+            return hml_val_null();
+
         default:
             // For other types, return as-is
             return val;

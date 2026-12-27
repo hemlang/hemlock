@@ -1,0 +1,57 @@
+// Runtime parameter type checks for buffer, array, and ptr on dynamic calls (#734).
+fn take_buf(b: buffer) { return b.length; }
+fn take_buf_opt(b: buffer?) { return b == null ? -1 : b.length; }
+fn take_arr(a: array) { return a.length; }
+fn take_arr_opt(a: array?) { return a == null ? -1 : a.length; }
+fn take_typed_arr(a: array<i32>) { return a.length; }
+fn take_ptr(p: ptr) { return p != null; }
+fn take_ptr_opt(p: ptr?) { return p == null ? "null" : "ptr"; }
+
+let dyn_buf = take_buf;
+let dyn_buf_opt = take_buf_opt;
+let dyn_arr = take_arr;
+let dyn_arr_opt = take_arr_opt;
+let dyn_typed = take_typed_arr;
+let dyn_ptr = take_ptr;
+let dyn_ptr_opt = take_ptr_opt;
+
+let obj = {
+    send: fn(data: buffer) { return data.length; },
+    list: fn(items: array) { return items.length; },
+};
+
+fn expect_throw(label: string, f) {
+    try {
+        f();
+        print(label + ": NO_THROW");
+    } catch (e) {
+        print(label + ": THREW");
+    }
+}
+
+let buf = buffer(4);
+print("buf ok:", dyn_buf(buf));
+print("buf? ok:", dyn_buf_opt(null), dyn_buf_opt(buf));
+expect_throw("buf str", fn() { dyn_buf("nope"); });
+expect_throw("buf int", fn() { dyn_buf(42); });
+expect_throw("buf null", fn() { dyn_buf(null); });
+expect_throw("buf? str", fn() { dyn_buf_opt("nope"); });
+expect_throw("method buf str", fn() { obj.send("nope"); });
+print("method buf ok:", obj.send(buf));
+
+print("arr ok:", dyn_arr([1, 2, 3]));
+print("arr? ok:", dyn_arr_opt(null), dyn_arr_opt([1]));
+expect_throw("arr str", fn() { dyn_arr("nope"); });
+expect_throw("arr int", fn() { dyn_arr(42); });
+expect_throw("arr null", fn() { dyn_arr(null); });
+expect_throw("method arr int", fn() { obj.list(99); });
+print("typed arr ok:", dyn_typed([1, 2]));
+expect_throw("typed arr bad elem", fn() { dyn_typed(["a", "b"]); });
+
+let p = alloc(8);
+print("ptr ok:", dyn_ptr(p));
+print("ptr? ok:", dyn_ptr_opt(null), dyn_ptr_opt(p));
+expect_throw("ptr int", fn() { dyn_ptr(42); });
+expect_throw("ptr str", fn() { dyn_ptr("nope"); });
+expect_throw("ptr null", fn() { dyn_ptr(null); });
+free(p);

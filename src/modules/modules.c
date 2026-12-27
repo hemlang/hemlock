@@ -374,6 +374,20 @@ void module_resolution_set_dependency_hook(ModuleResolution *resolver, ModuleDep
     resolver->dependency_hook_data = data;
 }
 
+// Use the same path for dependency tracking and both backends' module caches.
+static char* finalize_module_path(ModuleResolution *resolver, const char *importer_path, const char *resolved) {
+    char *absolute = realpath(resolved, NULL);
+    if (!absolute) {
+        absolute = hml_xstrdup(resolved);
+    }
+
+    if (absolute && resolver->dependency_hook && importer_path) {
+        resolver->dependency_hook(resolver->dependency_hook_data, importer_path, absolute);
+    }
+
+    return absolute;
+}
+
 char* resolve_module_path(ModuleResolution *resolver, const char *importer_path, const char *import_path) {
     char resolved[PATH_MAX];
     const char *fallback_dir = resolver->main_file_dir ? resolver->main_file_dir : resolver->current_dir;
@@ -463,25 +477,25 @@ char* resolve_module_path(ModuleResolution *resolver, const char *importer_path,
                 snprintf(try_path, PATH_MAX, "%s/%s/%s/%s.hml", hem_modules, owner, repo, subpath);
                 if (access(try_path, F_OK) == 0) {
                     free(hem_modules);
-                    return hml_xstrdup(try_path);
+                    return finalize_module_path(resolver, importer_path, try_path);
                 }
 
                 snprintf(try_path, PATH_MAX, "%s/%s/%s/%s/index.hml", hem_modules, owner, repo, subpath);
                 if (access(try_path, F_OK) == 0) {
                     free(hem_modules);
-                    return hml_xstrdup(try_path);
+                    return finalize_module_path(resolver, importer_path, try_path);
                 }
 
                 snprintf(try_path, PATH_MAX, "%s/%s/%s/src/%s.hml", hem_modules, owner, repo, subpath);
                 if (access(try_path, F_OK) == 0) {
                     free(hem_modules);
-                    return hml_xstrdup(try_path);
+                    return finalize_module_path(resolver, importer_path, try_path);
                 }
 
                 snprintf(try_path, PATH_MAX, "%s/%s/%s/src/%s/index.hml", hem_modules, owner, repo, subpath);
                 if (access(try_path, F_OK) == 0) {
                     free(hem_modules);
-                    return hml_xstrdup(try_path);
+                    return finalize_module_path(resolver, importer_path, try_path);
                 }
             } else {
                 char pkg_json_path[PATH_MAX];
@@ -529,13 +543,13 @@ char* resolve_module_path(ModuleResolution *resolver, const char *importer_path,
 
                 if (access(try_path, F_OK) == 0) {
                     free(hem_modules);
-                    return hml_xstrdup(try_path);
+                    return finalize_module_path(resolver, importer_path, try_path);
                 }
 
                 snprintf(try_path, PATH_MAX, "%s/%s/%s/src/index.hml", hem_modules, owner, repo);
                 if (access(try_path, F_OK) == 0) {
                     free(hem_modules);
-                    return hml_xstrdup(try_path);
+                    return finalize_module_path(resolver, importer_path, try_path);
                 }
             }
 
@@ -563,16 +577,7 @@ char* resolve_module_path(ModuleResolution *resolver, const char *importer_path,
         strncat(resolved, ".hml", PATH_MAX - len - 1);
     }
 
-    char *absolute = realpath(resolved, NULL);
-    if (!absolute) {
-        absolute = hml_xstrdup(resolved);
-    }
-
-    if (absolute && resolver->dependency_hook && importer_path) {
-        resolver->dependency_hook(resolver->dependency_hook_data, importer_path, absolute);
-    }
-
-    return absolute;
+    return finalize_module_path(resolver, importer_path, resolved);
 }
 
 // ========== MODULE DEPENDENCY GRAPH ==========
