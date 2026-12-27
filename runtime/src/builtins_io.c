@@ -384,41 +384,26 @@ HmlValue hml_file_read_bytes(HmlValue file, HmlValue size) {
         hml_throw(hml_val_string("read_bytes() expects integer size argument"));
     }
 
-    if (read_size <= 0) {
-        // Return empty buffer
-        HmlBuffer *buf = hml_xcalloc(1, sizeof(HmlBuffer));
-        buf->data = hml_xmalloc(1);
-        buf->length = 0;
-        buf->capacity = 0;
-        buf->ref_count = 1;
-        atomic_store(&buf->freed, 0);
-        buf->parent = NULL;
-        return (HmlValue){ .type = HML_VAL_BUFFER, .as.as_buffer = buf };
-    }
-
-    void *data = malloc(read_size);
-    if (!data) {
+    HmlValue result = hml_val_buffer_uninit(read_size > 0 ? read_size : 0);
+    if (result.type != HML_VAL_BUFFER) {
         hml_throw(hml_val_string("Memory allocation failed in read_bytes()"));
     }
+    if (read_size <= 0) return result;
 
-    size_t bytes_read = fread(data, 1, read_size, (FILE*)fh->fp);
-
+    HmlBuffer *buf = result.as.as_buffer;
+    size_t bytes_read = fread(buf->data, 1, read_size, (FILE*)fh->fp);
     if (ferror((FILE*)fh->fp)) {
-        free(data);
         char _err_buf[512];
         snprintf(_err_buf, sizeof(_err_buf), "Read error on file '%s': %s", fh->path, strerror(errno));
+        hml_release(&result);
         hml_throw(hml_val_string(_err_buf));
     }
-
-    HmlBuffer *buf = hml_xcalloc(1, sizeof(HmlBuffer));
-    buf->data = data;
-    buf->length = (int)bytes_read;
-    buf->capacity = read_size;
-    buf->ref_count = 1;
-    atomic_store(&buf->freed, 0);
-    buf->parent = NULL;
-
-    return (HmlValue){ .type = HML_VAL_BUFFER, .as.as_buffer = buf };
+    if (bytes_read < (size_t)read_size) {
+        // Never expose unfilled capacity, even through a raw pointer.
+        memset((uint8_t *)buf->data + bytes_read, 0, read_size - bytes_read);
+        buf->length = (int)bytes_read;
+    }
+    return result;
 }
 
 HmlValue hml_file_read_binary_all(HmlValue file) {

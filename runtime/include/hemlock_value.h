@@ -119,14 +119,15 @@ typedef struct HmlValue {
 
 // String struct (UTF-8, with Small String Optimization)
 // Small strings (<=23 bytes) are stored inline in inline_data to reduce allocations.
-// The `data` pointer always points to valid string data (either inline_data or heap).
+// A length-delimited copy can also store bytes after the struct in the same
+// allocation. Only separately owned data may be freed or reallocated.
 struct HmlString {
-    char *data;              // Points to inline_data (SSO) or heap allocation
+    char *data;              // Inline, trailing, or separately allocated bytes
     int length;              // Byte length
     _Atomic int char_length; // Codepoint length (-1 if uncalculated; atomic for concurrent reads)
-    int capacity;            // For heap: allocated size; for SSO: HML_SSO_THRESHOLD+1
+    int capacity;            // Available bytes including the terminator
     _Atomic int ref_count;
-    int is_sso;              // 1 if using inline storage, 0 if heap allocated
+    int is_sso;              // Data shares this allocation (inline_data or trailing)
     char inline_data[HML_SSO_THRESHOLD + 1];  // Inline storage for small strings
 };
 
@@ -280,8 +281,12 @@ static inline HmlValue hml_val_rune(uint32_t cp)  { HmlValue v; v.type = HML_VAL
 static inline HmlValue hml_val_ptr(void *ptr)     { HmlValue v; v.type = HML_VAL_PTR;  v.as.as_ptr = ptr;  return v; }
 static inline HmlValue hml_val_null(void)         { HmlValue v; v.type = HML_VAL_NULL; v.as.as_ptr = NULL; return v; }
 HmlValue hml_val_string(const char *str);
+// Copy exactly byte_len bytes (including any embedded NULs) into a new string.
+HmlValue hml_val_string_n(const char *data, int32_t byte_len);
 HmlValue hml_val_string_owned(char *str, int length, int capacity);
 HmlValue hml_val_buffer(int size);
+// Internal use only. Fill every byte before publishing the buffer.
+HmlValue hml_val_buffer_uninit(int32_t size);
 HmlValue hml_val_array(void);
 HmlValue hml_val_object(void);
 HmlValue hml_val_function(void *fn_ptr, int num_params, int num_required, int is_async);
