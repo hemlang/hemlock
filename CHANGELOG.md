@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Compiled dynamic calls skipped runtime parameter type checks for `buffer`, `array`, and `ptr` annotations (and all parameter annotations on exported module functions)** (#734). `funcgen_convert_param()` now validates `buffer`, `ptr`, and `array`/`array<T>` parameters (respecting nullable `?` annotations), `hml_convert_to_type()` rejects non-matching values for `buffer`, `ptr`, and `array`, and `codegen_module_funcs()` now runs parameter conversions/checks on module function entry.
 - **Symlinked packages in `hem_modules`** now load in the interpreter and initialize only once across package and relative imports in both backends (#726).
 - **Compiled block-scoped closure captures lost mutations and stale self-reference env IDs could break C compilation** (#725). `hemlockc` now allocates chained closure environments per block/loop scope instead of snapshotting by value per closure, and binds recursive closure self-references directly from the owning `let` declaration rather than via a stale `last_closure_env_id`.
 - **WebSocket `close()` now releases native handles after a peer disconnect**, preventing leaked service threads, file descriptors, and memory in compiled programs (#724).

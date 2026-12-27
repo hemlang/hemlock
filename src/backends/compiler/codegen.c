@@ -2312,18 +2312,58 @@ void funcgen_apply_defaults(CodegenContext *ctx, Expr *func) {
     }
 }
 
-// Convert parameter i to its annotated primitive type, as the interpreter does
-// when it binds an argument: a float argument to an integer parameter
-// truncates, integers are range-checked, and an integer argument takes the
-// parameter's width, so u8/u32 arithmetic on parameters wraps. A nullable
-// annotation lets null through. Non-primitive annotations get static checks
-// only. `target` is the C variable holding the parameter's value.
+// Convert/validate parameter i against its type annotation, as the interpreter
+// does when binding an argument: primitive annotations coerce/range-check,
+// buffer/ptr/array annotations validate the runtime type (and element types
+// for typed arrays), and nullable annotations let null through.
+// `target` is the C variable holding the parameter's value.
 void funcgen_convert_param(CodegenContext *ctx, Expr *func, int i, const char *target) {
     if (!func->as.function.param_types) return;
     if (func->as.function.param_is_ref && func->as.function.param_is_ref[i]) return;
     Type *annot = func->as.function.param_types[i];
+    if (!annot) return;
+    if (annot->kind == TYPE_ARRAY) {
+        Type *elem_type = annot->element_type;
+        if (elem_type && elem_type->kind == TYPE_CUSTOM_OBJECT && elem_type->type_name) {
+            const char *elem_builtin =
+                is_user_defined_type_name(ctx->type_ctx, elem_type->type_name)
+                ? NULL : builtin_type_name_to_hml_val(elem_type->type_name);
+            if (elem_builtin) {
+                if (annot->nullable) {
+                    codegen_writeln(ctx, "if (%s.type != HML_VAL_NULL) %s = hml_validate_typed_array(%s, %s);",
+                                    target, target, target, elem_builtin);
+                } else {
+                    codegen_writeln(ctx, "%s = hml_validate_typed_array(%s, %s);",
+                                    target, target, elem_builtin);
+                }
+            } else {
+                if (annot->nullable) {
+                    codegen_writeln(ctx, "if (%s.type != HML_VAL_NULL) %s = hml_validate_typed_array_object(%s, \"%s\");",
+                                    target, target, target, elem_type->type_name);
+                } else {
+                    codegen_writeln(ctx, "%s = hml_validate_typed_array_object(%s, \"%s\");",
+                                    target, target, elem_type->type_name);
+                }
+            }
+        } else {
+            const char *elem_hml = elem_type ? type_kind_to_hml_val(elem_type->kind) : NULL;
+            if (!elem_hml) elem_hml = "HML_VAL_NULL";
+            if (annot->nullable) {
+                codegen_writeln(ctx, "if (%s.type != HML_VAL_NULL) %s = hml_validate_typed_array(%s, %s);",
+                                target, target, target, elem_hml);
+            } else {
+                codegen_writeln(ctx, "%s = hml_validate_typed_array(%s, %s);",
+                                target, target, elem_hml);
+            }
+        }
+        return;
+    }
     const char *hml_type = codegen_annot_primitive_name(annot);
-    if (!hml_type) return;
+    if (!hml_type) {
+        if (annot->kind == TYPE_BUFFER) hml_type = "HML_VAL_BUFFER";
+        else if (annot->kind == TYPE_PTR) hml_type = "HML_VAL_PTR";
+        else return;
+    }
     if (annot->nullable) {
         codegen_writeln(ctx, "if (%s.type != HML_VAL_NULL) %s = hml_convert_to_type(%s, %s);",
                         target, target, target, hml_type);

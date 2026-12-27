@@ -1,0 +1,21 @@
+buf ok: 4
+buf? ok: -1 4
+buf str: THREW
+buf int: THREW
+buf null: THREW
+buf? str: THREW
+method buf str: THREW
+method buf ok: 4
+arr ok: 3
+arr? ok: -1 1
+arr str: THREW
+arr int: THREW
+arr null: THREW
+method arr int: THREW
+typed arr ok: 2
+typed arr bad elem: THREW
+ptr ok: true
+ptr? ok: null ptr
+ptr int: THREW
+ptr str: THREW
+ptr null: THREW
