@@ -167,12 +167,13 @@ static void fn_pool_return(HmlFunction *fn) {
 // Helper: allocate a function struct (pool first, fallback to malloc)
 static HmlFunction* fn_alloc(void) {
     HmlFunction *f = fn_pool_alloc();
-    if (f) return f;
-    f = malloc(sizeof(HmlFunction));
+    if (!f) f = malloc(sizeof(HmlFunction));
     if (!f) {
         fprintf(stderr, "Fatal: out of memory allocating function\n");
         abort();
     }
+    f->param_names = NULL;
+    f->param_names_static = 0;
     return f;
 }
 
@@ -257,6 +258,7 @@ HmlValue hml_val_string(const char *str) {
     }
 
     s->length = len;
+    s->is_literal = 0;
     s->char_length = -1;  // Uncalculated
     s->ref_count = 1;
 
@@ -292,6 +294,7 @@ HmlValue hml_val_string_owned(char *str, int length, int capacity) {
     }
 
     s->length = length;
+    s->is_literal = 0;
     s->char_length = -1;
     s->ref_count = 1;
 
@@ -378,7 +381,6 @@ HmlValue hml_val_function_named(void *fn_ptr, int num_params, int num_required, 
     f->fn_ptr = fn_ptr;
     f->closure_env = NULL;
     f->name = name ? strdup(name) : NULL;
-    f->param_names = NULL;
     f->num_params = num_params;
     f->num_required = num_required;
     f->is_async = is_async;
@@ -403,7 +405,6 @@ HmlValue hml_val_function_rest_named(void *fn_ptr, int num_params, int num_requi
     f->fn_ptr = fn_ptr;
     f->closure_env = NULL;
     f->name = name ? strdup(name) : NULL;
-    f->param_names = NULL;
     f->num_params = num_params;
     f->num_required = num_required;
     f->is_async = is_async;
@@ -417,34 +418,9 @@ HmlValue hml_val_function_rest_named(void *fn_ptr, int num_params, int num_requi
 }
 
 HmlValue hml_val_function_with_params(void *fn_ptr, int num_params, int num_required, int is_async, int has_rest_param, const char *name, const char **param_names) {
-    HmlValue v;
-    v.type = HML_VAL_FUNCTION;
-
-    HmlFunction *f = fn_alloc();
-    f->fn_ptr = fn_ptr;
-    f->closure_env = NULL;
-    f->name = name ? strdup(name) : NULL;
-
-    // Copy parameter names
-    if (param_names && num_params > 0) {
-        f->param_names = hml_xmalloc(sizeof(char*) * num_params);
-        for (int i = 0; i < num_params; i++) {
-            f->param_names[i] = param_names[i] ? strdup(param_names[i]) : NULL;
-        }
-    } else {
-        f->param_names = NULL;
-    }
-
-    f->num_params = num_params;
-    f->num_required = num_required;
-    f->is_async = is_async;
-    f->has_rest_param = has_rest_param;
-    f->has_bound_self = 0;
-    f->bound_self = hml_val_null();
-    f->ref_count = 1;
-
-    v.as.as_function = f;
-    return v;
+    HmlValue fn = hml_val_function_rest_named(fn_ptr, num_params, num_required, is_async, has_rest_param, name);
+    hml_function_set_param_names(fn, param_names, num_params);
+    return fn;
 }
 
 HmlValue hml_val_function_with_env(void *fn_ptr, void *env, int num_params, int num_required, int is_async) {
@@ -459,7 +435,6 @@ HmlValue hml_val_function_with_env_named(void *fn_ptr, void *env, int num_params
     f->fn_ptr = fn_ptr;
     f->closure_env = env;
     f->name = name ? strdup(name) : NULL;
-    f->param_names = NULL;
     f->num_params = num_params;
     f->num_required = num_required;
     f->is_async = is_async;
@@ -484,7 +459,6 @@ HmlValue hml_val_function_with_env_rest_named(void *fn_ptr, void *env, int num_p
     f->fn_ptr = fn_ptr;
     f->closure_env = env;
     f->name = name ? strdup(name) : NULL;
-    f->param_names = NULL;
     f->num_params = num_params;
     f->num_required = num_required;
     f->is_async = is_async;
@@ -516,14 +490,6 @@ HmlValue hml_function_bind_self(HmlValue fn, HmlValue self_obj) {
         hml_closure_env_retain((HmlClosureEnv *)f->closure_env);
     }
     f->name = orig->name ? strdup(orig->name) : NULL;
-    if (orig->param_names && orig->num_params > 0) {
-        f->param_names = hml_xmalloc(sizeof(char*) * orig->num_params);
-        for (int i = 0; i < orig->num_params; i++) {
-            f->param_names[i] = orig->param_names[i] ? strdup(orig->param_names[i]) : NULL;
-        }
-    } else {
-        f->param_names = NULL;
-    }
     f->num_params = orig->num_params;
     f->num_required = orig->num_required;
     f->is_async = orig->is_async;
@@ -534,6 +500,11 @@ HmlValue hml_function_bind_self(HmlValue fn, HmlValue self_obj) {
     f->ref_count = 1;
 
     v.as.as_function = f;
+    if (orig->param_names_static) {
+        hml_function_set_param_names_static(v, orig->param_names, orig->num_params);
+    } else {
+        hml_function_set_param_names(v, orig->param_names, orig->num_params);
+    }
     return v;
 }
 
@@ -546,22 +517,31 @@ void hml_function_set_name(HmlValue fn, const char *name) {
     }
 }
 
-void hml_function_set_param_names(HmlValue fn, const char **param_names, int num_params) {
-    if (fn.type == HML_VAL_FUNCTION && fn.as.as_function != NULL && param_names != NULL && num_params > 0) {
-        HmlFunction *f = fn.as.as_function;
-        // Free existing param_names if any
-        if (f->param_names) {
-            for (int i = 0; i < f->num_params; i++) {
-                free(f->param_names[i]);
-            }
-            free(f->param_names);
-        }
-        // Copy new param_names
-        f->param_names = hml_xmalloc(sizeof(char*) * num_params);
-        for (int i = 0; i < num_params; i++) {
-            f->param_names[i] = param_names[i] ? strdup(param_names[i]) : NULL;
-        }
+static void free_param_names(HmlFunction *f) {
+    if (f->param_names && !f->param_names_static) {
+        for (int i = 0; i < f->num_params; i++) free((void *)f->param_names[i]);
+        free((void *)f->param_names);
     }
+}
+
+void hml_function_set_param_names(HmlValue fn, const char *const *names, int count) {
+    if (fn.type != HML_VAL_FUNCTION || !fn.as.as_function || !names || count <= 0) return;
+    HmlFunction *f = fn.as.as_function;
+    if (count != f->num_params) return;
+    const char **copy = hml_xmalloc(sizeof(*copy) * count);
+    for (int i = 0; i < count; i++) copy[i] = names[i] ? strdup(names[i]) : NULL;
+    free_param_names(f);
+    f->param_names = copy;
+    f->param_names_static = 0;
+}
+
+void hml_function_set_param_names_static(HmlValue fn, const char *const *names, int count) {
+    if (fn.type != HML_VAL_FUNCTION || !fn.as.as_function || !names || count <= 0) return;
+    HmlFunction *f = fn.as.as_function;
+    if (count != f->num_params) return;
+    free_param_names(f);
+    f->param_names = names;
+    f->param_names_static = 1;
 }
 
 HmlValue hml_val_builtin_fn(HmlBuiltinFn fn) {
@@ -580,42 +560,44 @@ HmlValue hml_val_socket(HmlSocket *sock) {
 
 // ========== REFERENCE COUNTING ==========
 
-void hml_retain_slow(HmlValue *val) {
-    if (val == NULL) return;
-
+void hml_retain_value(HmlValue val) {
     // Incrementing an existing live reference only needs relaxed ordering;
     // visibility of prior writes is established when the reference was obtained.
-    switch (val->type) {
+    switch (val.type) {
         case HML_VAL_STRING:
-            if (val->as.as_string &&
-                atomic_load_explicit(&val->as.as_string->ref_count, memory_order_relaxed) < HML_REFCOUNT_IMMORTAL_MIN) {
-                atomic_fetch_add_explicit(&val->as.as_string->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_string &&
+                atomic_load_explicit(&val.as.as_string->ref_count, memory_order_relaxed) < HML_REFCOUNT_IMMORTAL_MIN) {
+                atomic_fetch_add_explicit(&val.as.as_string->ref_count, 1, memory_order_relaxed);
             }
             break;
         case HML_VAL_BUFFER:
-            if (val->as.as_buffer) atomic_fetch_add_explicit(&val->as.as_buffer->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_buffer) atomic_fetch_add_explicit(&val.as.as_buffer->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_ARRAY:
-            if (val->as.as_array) atomic_fetch_add_explicit(&val->as.as_array->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_array) atomic_fetch_add_explicit(&val.as.as_array->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_OBJECT:
-            if (val->as.as_object) atomic_fetch_add_explicit(&val->as.as_object->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_object) atomic_fetch_add_explicit(&val.as.as_object->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_FUNCTION:
-            if (val->as.as_function) atomic_fetch_add_explicit(&val->as.as_function->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_function) atomic_fetch_add_explicit(&val.as.as_function->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_CHANNEL:
-            if (val->as.as_channel) atomic_fetch_add_explicit(&val->as.as_channel->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_channel) atomic_fetch_add_explicit(&val.as.as_channel->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_TASK:
-            if (val->as.as_task) atomic_fetch_add_explicit(&val->as.as_task->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_task) atomic_fetch_add_explicit(&val.as.as_task->ref_count, 1, memory_order_relaxed);
             break;
         case HML_VAL_SOCKET:
-            if (val->as.as_socket) atomic_fetch_add_explicit(&val->as.as_socket->ref_count, 1, memory_order_relaxed);
+            if (val.as.as_socket) atomic_fetch_add_explicit(&val.as.as_socket->ref_count, 1, memory_order_relaxed);
             break;
         default:
             break;  // Primitive types don't need reference counting
     }
+}
+
+void hml_retain_slow(HmlValue *val) {
+    hml_retain(val);
 }
 
 static void string_free(HmlString *str) {
@@ -699,14 +681,7 @@ static void function_free(HmlFunction *fn) {
         // Free the function name if set
         free(fn->name);
         fn->name = NULL;
-        // Free parameter names if present
-        if (fn->param_names) {
-            for (int i = 0; i < fn->num_params; i++) {
-                free(fn->param_names[i]);
-            }
-            free(fn->param_names);
-            fn->param_names = NULL;
-        }
+        free_param_names(fn);
         // Release closure environment (reference counted - handles sharing)
         if (fn->closure_env) {
             hml_closure_env_release(fn->closure_env);
@@ -806,86 +781,80 @@ static void channel_free(HmlChannel *ch) {
     }
 }
 
-void hml_release_slow(HmlValue *val) {
-    if (val == NULL) return;
-
+void hml_release_value(HmlValue val) {
     // acq_rel ensures all prior accesses on other threads happen-before the
     // final thread runs the destructor (standard Arc/shared_ptr ordering).
-    switch (val->type) {
+    switch (val.type) {
         case HML_VAL_STRING:
-            if (val->as.as_string) {
+            if (val.as.as_string) {
                 // Frozen (immortal pool) strings: never decrement, never free.
                 // Checked before the atomic sub so the count can't underflow.
-                if (atomic_load_explicit(&val->as.as_string->ref_count, memory_order_relaxed) < HML_REFCOUNT_IMMORTAL_MIN) {
-                    if (atomic_fetch_sub_explicit(&val->as.as_string->ref_count, 1, memory_order_acq_rel) <= 1) {
-                        string_free(val->as.as_string);
+                if (atomic_load_explicit(&val.as.as_string->ref_count, memory_order_relaxed) < HML_REFCOUNT_IMMORTAL_MIN) {
+                    if (atomic_fetch_sub_explicit(&val.as.as_string->ref_count, 1, memory_order_acq_rel) <= 1) {
+                        string_free(val.as.as_string);
                     }
                 }
-                val->as.as_string = NULL;
             }
             break;
         case HML_VAL_BUFFER:
-            if (val->as.as_buffer) {
-                if (atomic_fetch_sub_explicit(&val->as.as_buffer->ref_count, 1, memory_order_acq_rel) <= 1) {
-                    buffer_free(val->as.as_buffer);
+            if (val.as.as_buffer) {
+                if (atomic_fetch_sub_explicit(&val.as.as_buffer->ref_count, 1, memory_order_acq_rel) <= 1) {
+                    buffer_free(val.as.as_buffer);
                 }
-                val->as.as_buffer = NULL;
             }
             break;
         case HML_VAL_ARRAY:
-            if (val->as.as_array) {
-                if (atomic_fetch_sub_explicit(&val->as.as_array->ref_count, 1, memory_order_acq_rel) <= 1) {
-                    array_free(val->as.as_array);
+            if (val.as.as_array) {
+                if (atomic_fetch_sub_explicit(&val.as.as_array->ref_count, 1, memory_order_acq_rel) <= 1) {
+                    array_free(val.as.as_array);
                 }
-                val->as.as_array = NULL;
             }
             break;
         case HML_VAL_OBJECT:
-            if (val->as.as_object) {
-                if (atomic_fetch_sub_explicit(&val->as.as_object->ref_count, 1, memory_order_acq_rel) <= 1) {
-                    object_free(val->as.as_object);
+            if (val.as.as_object) {
+                if (atomic_fetch_sub_explicit(&val.as.as_object->ref_count, 1, memory_order_acq_rel) <= 1) {
+                    object_free(val.as.as_object);
                 }
-                val->as.as_object = NULL;
             }
             break;
         case HML_VAL_FUNCTION:
-            if (val->as.as_function) {
-                if (atomic_fetch_sub_explicit(&val->as.as_function->ref_count, 1, memory_order_acq_rel) <= 1) {
-                    function_free(val->as.as_function);
+            if (val.as.as_function) {
+                if (atomic_fetch_sub_explicit(&val.as.as_function->ref_count, 1, memory_order_acq_rel) <= 1) {
+                    function_free(val.as.as_function);
                 }
-                val->as.as_function = NULL;
             }
             break;
         case HML_VAL_TASK:
-            if (val->as.as_task) {
-                if (atomic_fetch_sub_explicit(&val->as.as_task->ref_count, 1, memory_order_acq_rel) <= 1) {
-                    task_free(val->as.as_task);
+            if (val.as.as_task) {
+                if (atomic_fetch_sub_explicit(&val.as.as_task->ref_count, 1, memory_order_acq_rel) <= 1) {
+                    task_free(val.as.as_task);
                 }
-                val->as.as_task = NULL;
             }
             break;
         case HML_VAL_CHANNEL:
-            if (val->as.as_channel) {
-                if (atomic_fetch_sub_explicit(&val->as.as_channel->ref_count, 1, memory_order_acq_rel) <= 1) {
-                    channel_free(val->as.as_channel);
+            if (val.as.as_channel) {
+                if (atomic_fetch_sub_explicit(&val.as.as_channel->ref_count, 1, memory_order_acq_rel) <= 1) {
+                    channel_free(val.as.as_channel);
                 }
-                val->as.as_channel = NULL;
             }
             break;
         case HML_VAL_SOCKET:
-            if (val->as.as_socket) {
-                if (atomic_fetch_sub_explicit(&val->as.as_socket->ref_count, 1, memory_order_acq_rel) <= 1) {
+            if (val.as.as_socket) {
+                if (atomic_fetch_sub_explicit(&val.as.as_socket->ref_count, 1, memory_order_acq_rel) <= 1) {
                     // Defined in builtins_socket.c (stubbed on WASM): closes
                     // the fd if still open and frees the handle struct.
                     extern void hml_socket_destroy(HmlSocket *sock);
-                    hml_socket_destroy(val->as.as_socket);
+                    hml_socket_destroy(val.as.as_socket);
                 }
-                val->as.as_socket = NULL;
             }
             break;
         default:
             break;  // Primitive types don't need reference counting
     }
+}
+
+void hml_release_slow(HmlValue *val) {
+    hml_release(val);
 }
 
 // ========== STATIC VARIABLE CLEANUP (for compiled binaries) ==========
@@ -1011,6 +980,7 @@ HmlValue hml_value_deep_copy(HmlValue val) {
                 // Create a new string with copied data using SSO if possible
                 HmlString *dst = hml_xmalloc(sizeof(HmlString));
                 dst->length = src->length;
+                dst->is_literal = 0;
                 dst->char_length = src->char_length;
                 dst->ref_count = 1;
 

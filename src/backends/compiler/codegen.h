@@ -105,9 +105,18 @@ struct CompilerModuleCache {
     int module_counter;         // Counter for generating unique module prefixes
 };
 
+// Optional runtime archive members referenced by generated code.
+typedef struct {
+    int crypto;  // Includes compression, checksums and random_bytes
+    int http;    // Includes WebSockets
+} RuntimeDeps;
+
 // Code generation context
 typedef struct {
     FILE *output;           // Output file/stream
+    RuntimeDeps deps;
+    ModuleCacheMap string_literals; // Literal bytes -> unique id within this translation unit
+    struct LiteralAnalysis *literal_analysis;
     int indent;             // Current indentation level
     int temp_counter;       // Counter for temporary variables
     int label_counter;      // Counter for labels
@@ -334,6 +343,12 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt);
 // Generate C code for an expression
 // Returns the name of the temporary variable holding the result
 char* codegen_expr(CodegenContext *ctx, Expr *expr);
+int codegen_literal_needs_copy(CodegenContext *ctx, Expr *expr);
+Stmt *codegen_constant_enum(CodegenContext *ctx, const char *name);
+void codegen_emit_string_literals(CodegenContext *ctx);
+int codegen_intern_literal(CodegenContext *ctx, const char *str);
+void codegen_param_names(CodegenContext *ctx, const char *target, Expr *func);
+void codegen_module_function_value(CodegenContext *ctx, const char *target, const char *name, Expr *func);
 
 // Helper: Generate a new temporary variable name
 char* codegen_temp(CodegenContext *ctx);

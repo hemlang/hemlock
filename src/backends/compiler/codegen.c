@@ -13,6 +13,8 @@
 
 #include "codegen_internal.h"
 #include "hemlock_compat.h"
+#include "hemlock_alloc.h"
+#include "utf8.h"
 
 // ========== SAFE CAPACITY GROWTH ==========
 
@@ -36,6 +38,7 @@ CodegenContext* codegen_new(FILE *output) {
         return NULL;
     }
     ctx->output = output;
+    module_cache_map_init(&ctx->string_literals);
     ctx->indent = 0;
     ctx->temp_counter = 0;
     ctx->label_counter = 0;
@@ -157,6 +160,9 @@ CodegenContext* codegen_new(FILE *output) {
 
 void codegen_free(CodegenContext *ctx) {
     if (ctx) {
+        for (int i = 0; i < ctx->string_literals.size; i++)
+            free(ctx->string_literals.entries[i].module);
+        module_cache_map_free(&ctx->string_literals);
         for (int i = 0; i < ctx->num_locals; i++) {
             if (ctx->local_vars[i]) {
                 free(ctx->local_vars[i]);
@@ -1675,6 +1681,44 @@ char* codegen_sanitize_ident(const char *name) {
 }
 
 // ========== STRING HELPERS ==========
+
+// Reuse the compiler's string-keyed hash map. It owns a copy of the key,
+// so even literals from transient ASTs survive until all buffers are ready.
+int codegen_intern_literal(CodegenContext *ctx, const char *str) {
+    int *id = module_cache_map_get(&ctx->string_literals, str);
+    if (id) return *id;
+    id = hml_xmalloc(sizeof(*id));
+    *id = ctx->string_literals.count;
+    if (module_cache_map_set(&ctx->string_literals, str, id) < 0) {
+        free(id);
+        codegen_error(ctx, 0, "Could not intern string literal");
+        return 0;
+    }
+    return *id;
+}
+
+void codegen_emit_string_literals(CodegenContext *ctx) {
+    for (int i = 0; i < ctx->string_literals.size; i++) {
+        ModuleCacheEntry *entry = &ctx->string_literals.entries[i];
+        if (!entry->path) continue;
+        int id = *(int *)entry->module;
+        // EXPR_STRING is a NUL-terminated AST string, just like hml_val_string.
+        int bytes = strlen(entry->path);
+        int chars = hml_utf8_count_codepoints(entry->path, bytes);
+        codegen_write(ctx, "static const HmlString _str_lit_%d = { .data = \"", id);
+        // Fixed-width octal avoids C hex escape bleed, trigraphs and changes
+        // to UTF-8 bytes under a different compiler execution character set.
+        for (const unsigned char *p = (const unsigned char *)entry->path; *p; p++) {
+            if (*p < 32 || *p >= 127 || *p == '"' || *p == '\\' || *p == '?')
+                codegen_write(ctx, "\\%03o", *p);
+            else
+                fputc(*p, ctx->output);
+        }
+        codegen_write(ctx, "\", .length = %d, .char_length = %d, .capacity = %d, "
+                      ".is_literal = 1, .ref_count = HML_REFCOUNT_IMMORTAL };\n",
+                      bytes, chars, bytes + 1);
+    }
+}
 
 char* codegen_escape_string(const char *str) {
     if (!str) return strdup("");

@@ -15,20 +15,27 @@
 
 HmlExceptionContext* hml_exception_push(void) {
     HmlExceptionContext *ctx = hml_xmalloc(sizeof(HmlExceptionContext));
+    hml_exception_push_stack(ctx);
+    ctx->heap_allocated = 1;
+    return ctx;
+}
+
+void hml_exception_push_stack(HmlExceptionContext *ctx) {
+    ctx->heap_allocated = 0;
     ctx->is_active = 1;
     ctx->exception_value = hml_val_null();
     ctx->call_depth = hml_g_call_depth;
     ctx->prev = g_exception_stack;
     g_exception_stack = ctx;
-    return ctx;
 }
 
 void hml_exception_pop(void) {
     if (g_exception_stack) {
         HmlExceptionContext *ctx = g_exception_stack;
         g_exception_stack = ctx->prev;
-        hml_release(&ctx->exception_value);
-        free(ctx);
+        HmlValue value = ctx->exception_value;
+        hml_release(&value);
+        if (ctx->heap_allocated) free(ctx);
     }
 }
 
@@ -51,7 +58,8 @@ void hml_throw(HmlValue exception_value) {
     // The context owns the value it holds. It is null unless the context
     // already holds a pending exception (a finally block's guard context
     // keeps the exception being unwound): the new throw replaces it.
-    hml_release(&g_exception_stack->exception_value);
+    HmlValue previous = g_exception_stack->exception_value;
+    hml_release(&previous);
     g_exception_stack->exception_value = exception_value;
     // longjmp skips the HML_CALL_EXIT of every frame it unwinds: put the
     // call depth back to the handler's, or each caught exception thrown from
