@@ -1,0 +1,26 @@
+// Replacing a container can drop the last reference to the new value.
+let obj = { x: { child: { n: 7 } } };
+obj.x = obj.x.child;
+obj.x = obj.x;
+print(obj.x.n);
+
+let arr = [{ n: 1 }, null, null];
+arr.fill(arr[0]);
+arr[0].n = 9;
+print(arr[2].n);
+
+fn make_reader() {
+    let captured = { child: { n: 11 } };
+    return fn() {
+        captured = captured.child;
+        return captured.n;
+    };
+}
+let read_child = make_reader();
+print(read_child());
+
+// The ninth field moves pooled objects onto heap field storage.
+let grown = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 };
+grown.i = [9];
+print(grown.i[0]);
+free(grown);

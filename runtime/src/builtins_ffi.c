@@ -771,6 +771,7 @@ HmlValue hml_ffi_struct_to_object(void *struct_ptr, HmlFFIStructType *struct_typ
 
         // Add field to object
         hml_object_set_field(obj, field->name, field_val);
+        hml_release(&field_val);
     }
 
     return obj;

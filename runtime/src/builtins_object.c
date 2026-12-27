@@ -223,9 +223,10 @@ void hml_object_set_field(HmlValue obj, const char *field, HmlValue val) {
     // Check if field exists using hash lookup
     int idx = object_lookup_field(o, field);
     if (idx >= 0) {
-        hml_release(&o->fields[idx].value);
+        hml_retain(&val);
+        HmlValue old = o->fields[idx].value;
         o->fields[idx].value = val;
-        hml_retain(&o->fields[idx].value);
+        hml_release(&old);
         return;
     }
 

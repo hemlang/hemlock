@@ -575,6 +575,9 @@ void hml_retain_value(HmlValue val) {
         case HML_VAL_TASK:
             if (val.as.as_task) atomic_fetch_add_explicit(&val.as.as_task->ref_count, 1, memory_order_relaxed);
             break;
+        case HML_VAL_FILE:
+            if (val.as.as_file) atomic_fetch_add_explicit(&val.as.as_file->ref_count, 1, memory_order_relaxed);
+            break;
         case HML_VAL_SOCKET:
             if (val.as.as_socket) atomic_fetch_add_explicit(&val.as.as_socket->ref_count, 1, memory_order_relaxed);
             break;
@@ -825,6 +828,16 @@ void hml_release_value(HmlValue val) {
                 }
             }
             break;
+        case HML_VAL_FILE: {
+            HmlFileHandle *fh = val.as.as_file;
+            if (fh && atomic_fetch_sub_explicit(&fh->ref_count, 1, memory_order_acq_rel) == 1) {
+                hml_file_close(val);
+                free(fh->path);
+                free(fh->mode);
+                free(fh);
+            }
+            break;
+        }
         case HML_VAL_SOCKET:
             if (val.as.as_socket) {
                 if (atomic_fetch_sub_explicit(&val.as.as_socket->ref_count, 1, memory_order_acq_rel) <= 1) {
@@ -1036,8 +1049,7 @@ HmlValue hml_value_deep_copy(HmlValue val) {
 
         case HML_VAL_FILE:
         case HML_VAL_SOCKET:
-            // OS resources - kernel handles concurrent access
-            // Share by reference (retain the value)
+            // Copies share the handle and its open/closed state.
             hml_retain(&val);
             return val;
 
@@ -1444,9 +1456,11 @@ void hml_closure_env_set(HmlClosureEnv *env, int index, HmlValue val) {
     env = closure_env_resolve(env, &index);
     if (env && index >= 0 && index < env->num_captured) {
         pthread_mutex_lock(&env->mutex);
-        hml_release(&env->captured[index]);
+        hml_retain(&val);
+        HmlValue old = env->captured[index];
         env->captured[index] = val;
-        hml_retain(&env->captured[index]);
         pthread_mutex_unlock(&env->mutex);
+        // Destruction can re-enter the closure environment.
+        hml_release(&old);
     }
 }

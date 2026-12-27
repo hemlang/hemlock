@@ -627,12 +627,25 @@ Value val_array(Array *arr) {
 
 void file_free(FileHandle *file) {
     if (file) {
-        if (file->fp && !file->closed) {
+        if (!__atomic_exchange_n(&file->closed, 1, __ATOMIC_ACQ_REL) && file->fp) {
             fclose(file->fp);
+            file->fp = NULL;
         }
         if (file->path) free(file->path);
         if (file->mode) free(file->mode);
         free(file);
+    }
+}
+
+void file_retain(FileHandle *file) {
+    if (!file) return;
+    __atomic_add_fetch(&file->ref_count, 1, __ATOMIC_SEQ_CST);
+}
+
+void file_release(FileHandle *file) {
+    if (!file) return;
+    if (__atomic_sub_fetch(&file->ref_count, 1, __ATOMIC_SEQ_CST) == 0) {
+        file_free(file);
     }
 }
 
@@ -1831,6 +1844,11 @@ void value_retain(Value val) {
                 task_retain(val.as.as_task);
             }
             break;
+        case VAL_FILE:
+            if (val.as.as_file) {
+                file_retain(val.as.as_file);
+            }
+            break;
         case VAL_SOCKET:
             if (val.as.as_socket) {
                 socket_retain(val.as.as_socket);
@@ -1891,6 +1909,11 @@ void value_release(Value val) {
         case VAL_TASK:
             if (val.as.as_task) {
                 task_release(val.as.as_task);
+            }
+            break;
+        case VAL_FILE:
+            if (val.as.as_file) {
+                file_release(val.as.as_file);
             }
             break;
         case VAL_SOCKET:
@@ -2050,7 +2073,10 @@ Value value_deep_copy(Value val) {
 
         case VAL_FILE:
             // File handles are OS resources - kernel handles concurrent access
-            // We share by reference (no deep copy needed)
+            // Share by reference, retaining for the owned copy.
+            if (val.as.as_file) {
+                file_retain(val.as.as_file);
+            }
             return val;
 
         case VAL_SOCKET:

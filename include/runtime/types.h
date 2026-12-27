@@ -84,6 +84,7 @@ typedef struct {
     char *path;         // File path (for error messages)
     char *mode;         // Mode string ("r", "w", etc.)
     int closed;         // 1 if closed, 0 if open
+    int ref_count;      // Reference count for memory management
 } FileHandle;
 
 // Socket handle struct
