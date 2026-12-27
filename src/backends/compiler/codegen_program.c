@@ -801,6 +801,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             funcgen_add_params(ctx, func);
             funcgen_retain_params(ctx, func);
             funcgen_apply_defaults(ctx, func);
+            funcgen_convert_params(ctx, func);
             ctx->locals_body_start = ctx->num_locals;
             codegen_emit_defer_prologue(ctx, func->as.function.body);
             funcgen_setup_shared_env(ctx, func, NULL);
