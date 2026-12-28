@@ -301,6 +301,107 @@ static void emit_continue_stmt(CodegenContext *ctx, const char *label, int line)
     }
 }
 
+// Only dispatch here. The ordered case bodies and all cleanup labels are
+// shared with the lazy comparison path, including fall-through past default.
+typedef struct {
+    int64_t value;
+    int index;
+} SwitchKey;
+
+static int compare_switch_keys(const void *a, const void *b) {
+    int64_t x = ((const SwitchKey *)a)->value;
+    int64_t y = ((const SwitchKey *)b)->value;
+    return (x > y) - (x < y);
+}
+
+static int switch_integer(Expr *e, int64_t *out) {
+    if (e->type != EXPR_NUMBER || e->as.number.is_float || e->as.number.is_u64) return 0;
+    *out = e->as.number.int_value;
+    return 1;
+}
+
+// Enum namespaces are objects. Only fold unshadowed, unmodified declarations
+// with literal initializers and representable i32 auto-increments.
+static int switch_enum_value(Stmt *decl, const char *member, int64_t *out) {
+    int64_t value = 0;
+    for (int i = 0; i < decl->as.enum_decl.num_variants; i++, value++) {
+        Expr *init = decl->as.enum_decl.variant_values[i];
+        if (init && !switch_integer(init, &value)) return 0;
+        if (value < INT32_MIN || value > INT32_MAX) return 0;
+        if (strcmp(decl->as.enum_decl.variant_names[i], member) == 0) {
+            *out = value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Returns true when dispatch covers every possible subject (runes).
+static int emit_switch_dispatch(CodegenContext *ctx, Stmt *stmt, const char *subject,
+                                char **labels, const char *miss) {
+    int n = stmt->as.switch_stmt.num_cases;
+    if (!n) return 0;
+    SwitchKey *keys = malloc(sizeof(*keys) * n);
+    if (!keys) return 0; // The ordinary chain still works.
+    int count = 0, runes = 0;
+    Stmt *enum_decl = NULL;
+    for (int i = 0; i < n; i++) {
+        Expr *e = stmt->as.switch_stmt.case_values[i];
+        if (!e) continue;
+        if (count && runes != (e->type == EXPR_RUNE)) goto done;
+        runes = e->type == EXPR_RUNE;
+        int64_t value;
+        if (runes) {
+            value = e->as.rune;
+        } else if (e->type == EXPR_GET_PROPERTY && e->as.get_property.object->type == EXPR_IDENT) {
+            const char *name = e->as.get_property.object->as.ident.name;
+            Stmt *decl = codegen_constant_enum(ctx, name);
+            if (!decl || (enum_decl && decl != enum_decl) ||
+                !switch_enum_value(decl, e->as.get_property.property, &value)) goto done;
+            enum_decl = decl;
+        } else if (!switch_integer(e, &value)) {
+            goto done;
+        }
+        keys[count++] = (SwitchKey){value, i};
+    }
+    if (!count) goto done;
+    qsort(keys, count, sizeof(*keys), compare_switch_keys);
+    for (int i = 1; i < count; i++) {
+        if (keys[i].value == keys[i-1].value) goto done;
+    }
+
+    if (runes) {
+        codegen_writeln(ctx, "if (%s.type != HML_VAL_RUNE) goto %s;", subject, miss);
+        codegen_writeln(ctx, "switch (%s.as.as_rune) {", subject);
+    } else {
+        // A function can be called before the enum's initializer runs.
+        codegen_indent(ctx);
+        codegen_write(ctx, "if (hml_is_int_switchable(%s)", subject);
+        if (enum_decl) codegen_write(ctx, " && _main_%s.type == HML_VAL_OBJECT", enum_decl->as.enum_decl.name);
+        codegen_write(ctx, ") {\n");
+        codegen_indent_inc(ctx);
+        codegen_writeln(ctx, "switch (hml_to_i64(%s)) {", subject);
+    }
+    codegen_indent_inc(ctx);
+    for (int i = 0; i < count; i++) {
+        char buf[32];
+        codegen_format_i64(buf, sizeof(buf), keys[i].value);
+        codegen_writeln(ctx, "case %s: goto %s;", buf, labels[keys[i].index]);
+    }
+    codegen_writeln(ctx, "default: goto %s;", miss);
+    codegen_indent_dec(ctx);
+    codegen_writeln(ctx, "}");
+    if (!runes) {
+        codegen_indent_dec(ctx);
+        codegen_writeln(ctx, "}");
+    }
+    free(keys);
+    return runes;
+done:
+    free(keys);
+    return 0;
+}
+
 void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
     // Function bodies already have a capture scan. At top level, scan just
     // the outermost lexical block/loop and discard its names on exit.
@@ -1708,7 +1809,10 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
         case STMT_TRY: {
             codegen_writeln(ctx, "{");
             codegen_indent_inc(ctx);
-            codegen_writeln(ctx, "HmlExceptionContext *_ex_ctx = hml_exception_push();");
+            // Each phase pops before the next starts. Reuse one frame per
+            // lexical try, including the catch and finally guards.
+            codegen_writeln(ctx, "HmlExceptionContext _ex_ctx;");
+            codegen_writeln(ctx, "hml_exception_push_stack(&_ex_ctx);");
 
             // Track if we need to re-throw after finally
             int has_finally = stmt->as.try_stmt.finally_block != NULL;
@@ -1755,7 +1859,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_writeln(ctx, "HmlValue %s = hml_self;", saved_self_var);
             }
 
-            codegen_writeln(ctx, "if (setjmp(_ex_ctx->exception_buf) == 0) {");
+            codegen_writeln(ctx, "if (setjmp(_ex_ctx.exception_buf) == 0) {");
             codegen_indent_inc(ctx);
             // Track that we are now emitting code inside a try-body whose
             // exception context is still pushed on the runtime stack. Any
@@ -1801,9 +1905,8 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 // throw out of it releases the catch parameter and, with a
                 // finally block, is saved and re-thrown after the finally
                 // block runs (matching the interpreter).
-                char *catch_ctx = codegen_temp(ctx);
-                codegen_writeln(ctx, "HmlExceptionContext *%s = hml_exception_push();", catch_ctx);
-                codegen_writeln(ctx, "if (setjmp(%s->exception_buf) == 0) {", catch_ctx);
+                codegen_writeln(ctx, "hml_exception_push_stack(&_ex_ctx);");
+                codegen_writeln(ctx, "if (setjmp(_ex_ctx.exception_buf) == 0) {");
                 codegen_indent_inc(ctx);
                 // The catch body now runs with an extra live exception
                 // context; any return/break/continue escaping it must
@@ -1855,7 +1958,6 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 }
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "}");
-                free(catch_ctx);
                 free(safe_catch_param);
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "}");
@@ -1909,19 +2011,18 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 // return/break/continue, popping the guard (emitted for every
                 // escape, as for a try body) releases it. Previously the
                 // pending exception leaked on both paths (#660).
-                char *fin_ctx = codegen_temp(ctx);
                 char *fin_ex = codegen_temp(ctx);
-                codegen_writeln(ctx, "HmlExceptionContext *%s = hml_exception_push();", fin_ctx);
-                codegen_writeln(ctx, "%s->exception_value = _saved_exception;", fin_ctx);
+                codegen_writeln(ctx, "hml_exception_push_stack(&_ex_ctx);");
+                codegen_writeln(ctx, "_ex_ctx.exception_value = _saved_exception;");
                 codegen_writeln(ctx, "_saved_exception = hml_val_null();");
-                codegen_writeln(ctx, "if (setjmp(%s->exception_buf) == 0) {", fin_ctx);
+                codegen_writeln(ctx, "if (setjmp(_ex_ctx.exception_buf) == 0) {");
                 codegen_indent_inc(ctx);
                 ctx->try_body_depth++;
                 codegen_stmt(ctx, stmt->as.try_stmt.finally_block);
                 ctx->try_body_depth--;
                 // Finally completed normally: take the pending exception back.
-                codegen_writeln(ctx, "_saved_exception = %s->exception_value;", fin_ctx);
-                codegen_writeln(ctx, "%s->exception_value = hml_val_null();", fin_ctx);
+                codegen_writeln(ctx, "_saved_exception = _ex_ctx.exception_value;");
+                codegen_writeln(ctx, "_ex_ctx.exception_value = hml_val_null();");
                 codegen_writeln(ctx, "hml_exception_pop();");
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "} else {");
@@ -1933,7 +2034,6 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_writeln(ctx, "hml_throw(%s);", fin_ex);
                 codegen_indent_dec(ctx);
                 codegen_writeln(ctx, "}");
-                free(fin_ctx);
                 free(fin_ex);
 
                 // Re-throw the saved exception if the try body threw with no
@@ -2090,6 +2190,9 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             // again after the end-label release so nothing releases it twice.
             codegen_add_local_raw(ctx, expr_val);
 
+            const char *miss = has_default ? case_labels[default_idx] : end_label;
+            int complete = emit_switch_dispatch(ctx, stmt, expr_val, case_labels, miss);
+
             // Generate case matching logic - jump to first matching case.
             // Case values are evaluated LAZILY, in order, stopping at the
             // first match (interpreter parity): pre-generating every case
@@ -2098,11 +2201,11 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             // a phantom exception the interpreter never sees. Each value is
             // released immediately after its comparison, so no case temp
             // survives into the case bodies.
-            for (int i = 0; i < num_cases; i++) {
+            for (int i = 0; !complete && i < num_cases; i++) {
                 if (stmt->as.switch_stmt.case_values[i] == NULL) continue;  // Skip default in matching
                 char *case_val = codegen_expr(ctx, stmt->as.switch_stmt.case_values[i]);
                 char *match_var = codegen_temp(ctx);
-                codegen_writeln(ctx, "int %s = hml_to_bool(hml_binary_op(HML_OP_EQUAL, %s, %s));",
+                codegen_writeln(ctx, "int %s = hml_switch_equal(%s, %s);",
                               match_var, expr_val, case_val);
                 codegen_writeln(ctx, "hml_release_if_needed(&%s);", case_val);
                 codegen_writeln(ctx, "if (%s) goto %s;", match_var, case_labels[i]);
@@ -2111,11 +2214,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             }
 
             // If no case matched, jump to default or end
-            if (has_default) {
-                codegen_writeln(ctx, "goto %s;", case_labels[default_idx]);
-            } else {
-                codegen_writeln(ctx, "goto %s;", end_label);
-            }
+            if (!complete) codegen_writeln(ctx, "goto %s;", miss);
 
             // Generate case bodies with labels - fall-through happens naturally
             for (int i = 0; i < num_cases; i++) {
@@ -2466,26 +2565,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                             // Check if it's a function definition
                             if (decl->as.let.value->type == EXPR_FUNCTION) {
                                 Expr *func = decl->as.let.value;
-                                int num_required = count_required_params(func->as.function.param_defaults, func->as.function.num_params);
-                                int has_rest = func->as.function.rest_param != NULL ? 1 : 0;
-                                if (func->as.function.num_params > 0) {
-                                    int param_names_counter = ctx->temp_counter++;
-                                    codegen_writeln(ctx, "const char *_param_names%d[%d] = {", param_names_counter, func->as.function.num_params);
-                                    for (int j = 0; j < func->as.function.num_params; j++) {
-                                        codegen_write(ctx, "\"%s\"", func->as.function.param_names[j]);
-                                        if (j < func->as.function.num_params - 1) {
-                                            codegen_write(ctx, ", ");
-                                        }
-                                    }
-                                    codegen_writeln(ctx, "};");
-                                    codegen_writeln(ctx, "%s = hml_val_function_with_params((void*)%sfn_%s, %d, %d, %d, %d, \"%s\", _param_names%d);",
-                                                  mangled, ctx->current_module->module_prefix, name,
-                                                  func->as.function.num_params, num_required, func->as.function.is_async, has_rest, name, param_names_counter);
-                                } else {
-                                    codegen_writeln(ctx, "%s = hml_val_function_rest_named((void*)%sfn_%s, %d, %d, %d, %d, \"%s\");",
-                                                  mangled, ctx->current_module->module_prefix, name,
-                                                  func->as.function.num_params, num_required, func->as.function.is_async, has_rest, name);
-                                }
+                                codegen_module_function_value(ctx, mangled, name, func);
                             } else {
                                 char *val = codegen_expr(ctx, decl->as.let.value);
                                 codegen_writeln(ctx, "%s = %s;", mangled, val);

@@ -143,6 +143,22 @@ typedef enum {
 
 // Perform binary operation with automatic type promotion
 HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right);
+
+// The interpreter's switch uses values_equal_loose: compare numeric
+// operands as doubles, with runes in a separate equality domain. Outside
+// the exact-integer range two distinct keys may round to the same double,
+// so use the ordered comparisons there, too.
+static inline int hml_is_int_switchable(HmlValue v) {
+    if (v.type == HML_VAL_I64) return v.as.as_i64 > -(1LL << 53) && v.as.as_i64 < (1LL << 53);
+    if (v.type == HML_VAL_U64) return v.as.as_u64 < (1ULL << 53);
+    return v.type >= HML_VAL_I8 && v.type <= HML_VAL_U32;
+}
+
+static inline int hml_switch_equal(HmlValue a, HmlValue b) {
+    if (a.type <= HML_VAL_F64 && b.type <= HML_VAL_F64) return hml_to_f64(a) == hml_to_f64(b);
+    return hml_to_bool(hml_binary_op(HML_OP_EQUAL, a, b));
+}
+
 HmlValue hml_value_inc(HmlValue val);  // ++: preserves type, wraps on overflow
 HmlValue hml_value_dec(HmlValue val);  // --: preserves type, wraps on overflow
 
@@ -595,7 +611,8 @@ HmlValue hml_call_method(HmlValue obj, const char *method, HmlValue *args, int n
 // Exception context using setjmp/longjmp
 typedef struct HmlExceptionContext {
     jmp_buf exception_buf;
-    HmlValue exception_value;
+    volatile HmlValue exception_value; // Changed between setjmp and longjmp
+    int heap_allocated;
     int is_active;
     int call_depth;     // hml_g_call_depth when pushed; restored by hml_throw
     struct HmlExceptionContext *prev;
@@ -603,6 +620,7 @@ typedef struct HmlExceptionContext {
 
 // Exception stack management
 HmlExceptionContext* hml_exception_push(void);
+void hml_exception_push_stack(HmlExceptionContext *ctx);
 void hml_exception_pop(void);
 __attribute__((noreturn)) void hml_throw(HmlValue exception_value);
 HmlValue hml_exception_get_value(void);

@@ -592,8 +592,38 @@ static void crypto_static_deps(char *out, size_t out_size) {
 }
 #endif
 
+// Only called for optional archive members referenced by this translation
+// unit. Probe with the same compiler (and macOS search paths) as the link.
+static int can_link_library(const char *cc, const char *paths, const char *lib) {
+    char *quoted = shell_quote(cc);
+    if (!quoted) return 0;
+    char cmd[4096];
+#ifdef _WIN32
+    // MinGW returns a path when the archive exists, the bare name otherwise.
+    // cmd.exe has neither a POSIX null device nor single-quoted echo.
+    (void)paths;
+    int n = snprintf(cmd, sizeof(cmd), "\"%s --print-file-name=%s\"", quoted, lib);
+#else
+    int n = snprintf(cmd, sizeof(cmd),
+        "echo 'int main(){return 0;}' | %s -x c - %s -l%s -o /dev/null 2>/dev/null",
+        quoted, paths, lib);
+#endif
+    free(quoted);
+    if (n < 0 || (size_t)n >= sizeof(cmd)) return 0;
+#ifdef _WIN32
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return 0;
+    char path[PATH_MAX];
+    int found = fgets(path, sizeof(path), fp) && strpbrk(path, "/\\");
+    pclose(fp);
+    return found;
+#else
+    return system(cmd) == 0;
+#endif
+}
+
 // Invoke the C compiler
-static int compile_c(const Options *opts, const char *c_file) {
+static int compile_c(const Options *opts, const char *c_file, RuntimeDeps deps) {
     // Build command
     char cmd[4096];
     // -fwrapv: generated C relies on two's-complement wrap for narrow-int
@@ -608,52 +638,20 @@ static int compile_c(const Options *opts, const char *c_file) {
         runtime_path = find_runtime_path();
     }
 
-    // Build link command
-    // Check if -lz is linkable (same check as runtime Makefile)
-    char zlib_flag[8] = "";
-#ifdef _WIN32
-    // cmd.exe has no /dev/null or single-quote echo, and MinGW gcc cannot
-    // write to a POSIX null device either — so ask the toolchain where
-    // libz.a is (bare name echoed back when missing), the same probe the
-    // runtime Makefile uses. The old `>/dev/null` spelling made cmd.exe
-    // print "The system cannot find the path specified." on every compile
-    // and always report zlib as absent.
-    {
-        char zprobe_cmd[512];
-        snprintf(zprobe_cmd, sizeof(zprobe_cmd), "%s --print-file-name=libz.a", opts->cc);
-        FILE *zfp = popen(zprobe_cmd, "r");
-        if (zfp) {
-            char zprobe_buf[PATH_MAX];
-            if (fgets(zprobe_buf, sizeof(zprobe_buf), zfp) && strpbrk(zprobe_buf, "/\\")) {
-                memcpy(zlib_flag, " -lz", 5);
-            }
-            pclose(zfp);
-        }
-    }
+    // The compiler and runtime Makefiles use the same libffi detection.
+#ifdef HEMLOCK_NO_FFI
+    const char *ffi_flag = "";
 #else
-    if (system("echo 'int main(){return 0;}' | gcc -x c - -lz -o /dev/null 2>/dev/null") == 0) {
-        memcpy(zlib_flag, " -lz", 5);  // Safe: 5 bytes including null, fits in 8-byte buffer
-    }
+    const char *ffi_flag = " -lffi";
 #endif
-
-    // FFI: the Windows runtime is built with libffi when the toolchain has
-    // it; link it if so. --print-file-name echoes the bare name back when
-    // the library is not found, and a full path when it is.
-    char ffi_flag[8] = "";
-    (void)ffi_flag;  // only read in the _WIN32 link commands below
-#ifdef _WIN32
-    {
-        char probe_cmd[512];
-        snprintf(probe_cmd, sizeof(probe_cmd), "%s --print-file-name=libffi.a", opts->cc);
-        FILE *ffp = popen(probe_cmd, "r");
-        if (ffp) {
-            char probe_buf[PATH_MAX];
-            if (fgets(probe_buf, sizeof(probe_buf), ffp) && strpbrk(probe_buf, "/\\")) {
-                memcpy(ffi_flag, " -lffi", 7);
-            }
-            pclose(ffp);
-        }
-    }
+    int need_http = !opts->target_wasm && deps.http;
+    int need_zlib = !opts->target_wasm && deps.crypto;
+#ifndef _WIN32
+#ifdef HEMLOCK_NO_OPENSSL
+    int need_crypto = 0;
+#else
+    int need_crypto = !opts->target_wasm && deps.crypto;
+#endif
 #endif
 
     // Platform-specific library paths
@@ -666,7 +664,7 @@ static int compile_c(const Options *opts, const char *c_file) {
     // Get libffi path (fast: uses well-known paths, falls back to brew only if needed)
     // Paths are shell-quoted: they come from env vars / brew output and are
     // later embedded in system() command lines.
-    const char *libffi_path = get_macos_lib_path("HEMLOCK_LIBFFI_PATH", "libffi");
+    const char *libffi_path = !opts->target_wasm && *ffi_flag ? get_macos_lib_path("HEMLOCK_LIBFFI_PATH", "libffi") : "";
     if (libffi_path[0]) {
         char tmp[640];
         char *q = shell_quote(libffi_path);
@@ -680,7 +678,7 @@ static int compile_c(const Options *opts, const char *c_file) {
     }
 
     // Get libwebsockets path
-    const char *lws_path = get_macos_lib_path("HEMLOCK_LWS_PATH", "libwebsockets");
+    const char *lws_path = need_http ? get_macos_lib_path("HEMLOCK_LWS_PATH", "libwebsockets") : "";
     if (lws_path[0]) {
         char tmp[640];
         char *q = shell_quote(lws_path);
@@ -694,7 +692,7 @@ static int compile_c(const Options *opts, const char *c_file) {
     }
 
     // Get OpenSSL path
-    const char *ssl_path = get_macos_lib_path("HEMLOCK_OPENSSL_PATH", "openssl@3");
+    const char *ssl_path = need_crypto ? get_macos_lib_path("HEMLOCK_OPENSSL_PATH", "openssl@3") : "";
     if (ssl_path[0]) {
         char tmp[640];
         char *q = shell_quote(ssl_path);
@@ -707,60 +705,28 @@ static int compile_c(const Options *opts, const char *c_file) {
     }
 #endif
 
-    // Check if -lwebsockets is linkable (with extra paths).
-    // Sized for the Windows spelling, which needs an explicit -Bdynamic.
-    char websockets_flag[48] = "";
-#ifndef _WIN32
-    char ws_test_cmd[1024];
-    snprintf(ws_test_cmd, sizeof(ws_test_cmd),
-        "echo 'int main(){return 0;}' | gcc -x c - %s -lwebsockets -o /dev/null 2>/dev/null",
-        extra_lib_paths);
-    if (system(ws_test_cmd) == 0) {
-        memcpy(websockets_flag, " -lwebsockets", 14);  // Safe: 14 bytes including null, fits in 16-byte buffer
-    }
+    // libwebsockets is linked dynamically on MinGW even with -static.
+    // MSYS2 ships an import library and a differently named static archive.
+#ifdef _WIN32
+    const char *websockets_flag = need_http && can_link_library(opts->cc, "", "libwebsockets.dll.a")
+                                ? " -Wl,-Bdynamic -lwebsockets" : "";
+    const char *zlib_flag = need_zlib && can_link_library(opts->cc, "", "libz.a") ? " -lz" : "";
 #else
-    // A native MSYS2 runtime is built with libwebsockets when pkg-config finds
-    // it, and then every compiled program that touches @stdlib/http or
-    // @stdlib/websocket needs it on the link line too — without this the
-    // runtime's lws objects get pulled in and the link dies on
-    // "undefined reference to lws_client_connect_via_info". Probed the same
-    // way as zlib/libffi above, since cmd.exe cannot run the compile-and-link
-    // test the POSIX branch uses.
-    //
-    // -Wl,-Bdynamic is required, not cosmetic: these link commands pass
-    // -static, under which the linker looks for libwebsockets.a and fails
-    // ("have you installed the static version of the websockets library ?").
-    // MSYS2 ships an import library (libwebsockets.dll.a) plus a differently
-    // named libwebsockets_static.a, so ask for the shared one explicitly --
-    // exactly what the interpreter's own LDFLAGS do by putting -lwebsockets
-    // after -Wl,-Bdynamic. Nothing follows it on the command line.
-    {
-        char wsprobe_cmd[512];
-        snprintf(wsprobe_cmd, sizeof(wsprobe_cmd),
-                 "%s --print-file-name=libwebsockets.dll.a", opts->cc);
-        FILE *wfp = popen(wsprobe_cmd, "r");
-        if (wfp) {
-            char wsprobe_buf[PATH_MAX];
-            if (fgets(wsprobe_buf, sizeof(wsprobe_buf), wfp) && strpbrk(wsprobe_buf, "/\\")) {
-                snprintf(websockets_flag, sizeof(websockets_flag),
-                         " -Wl,-Bdynamic -lwebsockets");
-            }
-            pclose(wfp);
-        }
+    const char *websockets_flag = need_http && can_link_library(opts->cc, extra_lib_paths, "websockets")
+                                ? " -lwebsockets" : "";
+#ifndef __APPLE__
+    if (opts->static_link && *websockets_flag) {
+        // libwebsockets.a needs TLS and compression dependencies after it.
+        need_crypto = 1;
+        need_zlib = 1;
     }
 #endif
-
-    // OpenSSL/libcrypto is required - the runtime links against it for hash functions
-    // The runtime always needs libcrypto, so always link it
-    // On Linux, use --no-as-needed to ensure the library is linked even if not directly referenced
-#if defined(_WIN32)
-    // hashing/CSPRNG use CNG (-lbcrypt, linked unconditionally); no OpenSSL
-    char crypto_flag[64] = "";
-    (void)crypto_flag;  // only read in the POSIX link commands below
-#elif defined(__APPLE__)
-    char crypto_flag[64] = " -lcrypto";
+    const char *zlib_flag = need_zlib && can_link_library(opts->cc, extra_lib_paths, "z") ? " -lz" : "";
+#ifdef __APPLE__
+    const char *crypto_flag = need_crypto ? " -lcrypto" : "";
 #else
-    char crypto_flag[64] = " -Wl,--no-as-needed -lcrypto";
+    const char *crypto_flag = need_crypto ? " -Wl,--no-as-needed -lcrypto" : "";
+#endif
 #endif
 
     // Determine include path - check for both development and installed layouts
@@ -800,6 +766,8 @@ static int compile_c(const Options *opts, const char *c_file) {
         return 1;
     }
 
+    // Keep -rdynamic on POSIX for the fatal-signal backtrace_symbols_fd
+    // handler. Generated helpers have internal linkage.
     // Build the linker command
     int n;
     if (opts->target_wasm) {
@@ -929,9 +897,9 @@ static int compile_c(const Options *opts, const char *c_file) {
             // System frameworks are always dynamic on macOS
             q_out = shell_quote(opts->output_file);
             n = q_out ? snprintf(cmd, sizeof(cmd),
-                "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread -lffi%s%s%s",
+                "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread%s%s%s%s",
                 q_cc, opt_flag, q_out, q_c,
-                q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, websockets_flag, crypto_flag)
+                q_inc, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag, websockets_flag, crypto_flag)
                 : (int)sizeof(cmd);
 #else
             // Linux: Hybrid static/dynamic linking
@@ -941,27 +909,17 @@ static int compile_c(const Options *opts, const char *c_file) {
             // libcrypto.a's own dependencies go after it (static archives
             // resolve left to right), in the dynamic section: they are system
             // libraries, and any that must be static are named -l:libfoo.a.
-            char crypto_deps[HML_CRYPTO_STATIC_DEPS_SIZE];
-            crypto_static_deps(crypto_deps, sizeof(crypto_deps));
-            if (websockets_flag[0]) {
-                // libwebsockets requires: libssl, libcrypto (static), libcap, libuv, libev (dynamic)
-                n = q_out ? snprintf(cmd, sizeof(cmd),
-                    "%s %s -rdynamic -o %s %s -I%s %s%s "
-                    "-Wl,-Bstatic -lffi%s -lwebsockets -lssl -lcrypto "
-                    "-Wl,-Bdynamic%s -lcap -luv -lev -lm -lpthread",
-                    q_cc, opt_flag, q_out, q_c,
-                    q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, crypto_deps)
-                    : (int)sizeof(cmd);
-            } else {
-                // No websockets, just static link libffi, libz, libssl, libcrypto
-                n = q_out ? snprintf(cmd, sizeof(cmd),
-                    "%s %s -rdynamic -o %s %s -I%s %s%s "
-                    "-Wl,-Bstatic -lffi%s -lssl -lcrypto "
-                    "-Wl,-Bdynamic%s -lm -lpthread",
-                    q_cc, opt_flag, q_out, q_c,
-                    q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, crypto_deps)
-                    : (int)sizeof(cmd);
-            }
+            char crypto_deps[HML_CRYPTO_STATIC_DEPS_SIZE] = "";
+            if (need_crypto) crypto_static_deps(crypto_deps, sizeof(crypto_deps));
+            n = q_out ? snprintf(cmd, sizeof(cmd),
+                "%s %s -rdynamic -o %s %s -I%s %s%s "
+                "-Wl,-Bstatic%s%s%s%s%s "
+                "-Wl,-Bdynamic%s%s -lm -lpthread",
+                q_cc, opt_flag, q_out, q_c,
+                q_inc, q_runtime_lib, extra_lib_paths, ffi_flag, websockets_flag,
+                *websockets_flag ? " -lssl" : "", need_crypto ? " -lcrypto" : "", zlib_flag,
+                crypto_deps, websockets_flag[0] ? " -lcap -luv -lev" : "")
+                : (int)sizeof(cmd);
 #endif
         } else {
             // Dynamic linking (default): link against shared libraries
@@ -982,9 +940,9 @@ static int compile_c(const Options *opts, const char *c_file) {
             free(q_runtime_path);
 #else
             n = q_out ? snprintf(cmd, sizeof(cmd),
-                "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread -lffi -ldl%s%s%s",
+                "%s %s -rdynamic -o %s %s -I%s %s%s -lm -lpthread%s -ldl%s%s%s",
                 q_cc, opt_flag, q_out, q_c,
-                q_inc, q_runtime_lib, extra_lib_paths, zlib_flag, websockets_flag, crypto_flag)
+                q_inc, q_runtime_lib, extra_lib_paths, ffi_flag, zlib_flag, websockets_flag, crypto_flag)
                 : (int)sizeof(cmd);
 #endif
         }
@@ -1283,6 +1241,7 @@ int main(int argc, char **argv) {
     }
 
     codegen_program(ctx, statements, stmt_count);
+    RuntimeDeps deps = ctx->deps;
 
     // Check for compilation errors
     int had_errors = ctx->error_count > 0;
@@ -1329,7 +1288,7 @@ int main(int argc, char **argv) {
         printf("Compiling C code...\n");
     }
 
-    int result = compile_c(&opts, c_file);
+    int result = compile_c(&opts, c_file, deps);
 
     // Cleanup temp file
     if (!opts.keep_c && !opts.c_output) {

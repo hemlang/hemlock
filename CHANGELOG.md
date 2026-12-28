@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **`hemlockc`** shares string literals and parameter names, speeds up integer and enum switches, uses stack storage for exception handlers, and skips unnecessary library probes (#729).
 - Sped up compiled ASCII indexing, string and buffer copies, endian-aware reads and writes, repeated gzip and zlib calls, and small channel selections. Compact JSON now uses native string escaping (#729).
 
 ### Added

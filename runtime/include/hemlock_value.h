@@ -121,14 +121,16 @@ typedef struct HmlValue {
 // Small strings (<=23 bytes) are stored inline in inline_data to reduce allocations.
 // A length-delimited copy can also store bytes after the struct in the same
 // allocation. Only separately owned data may be freed or reallocated.
+// `data` points to valid string bytes (inline, trailing, heap, or read-only literal).
 struct HmlString {
-    char *data;              // Inline, trailing, or separately allocated bytes
+    char *data;              // Never write through an immortal string; inline, trailing, or heap bytes
     int length;              // Byte length
     _Atomic int char_length; // Codepoint length (-1 if uncalculated; atomic for concurrent reads)
     int capacity;            // Available bytes including the terminator
     _Atomic int ref_count;
     int is_sso;              // Data shares this allocation (inline_data or trailing)
     char inline_data[HML_SSO_THRESHOLD + 1];  // Inline storage for small strings
+    int is_literal;           // Immutable flag lets C fold away retain/release on literals
 };
 
 // Buffer struct (safe pointer wrapper)
@@ -179,12 +181,13 @@ struct HmlFunction {
     void *fn_ptr;           // C function pointer
     void *closure_env;      // Closure environment (NULL if not a closure)
     char *name;             // Function name for error reporting (NULL for anonymous)
-    char **param_names;     // Parameter names for named argument support (NULL if not needed)
+    const char *const *param_names;  // Indexed by parameter for named arguments
     int num_params;         // Total number of parameters
     int num_required;       // Number of required parameters (for arity checking)
     int is_async;
     int has_rest_param;     // Has rest parameter (...args) - accepts unlimited extra args
     int has_bound_self;     // 1 if this is a method extracted from an object (bound_self valid)
+    unsigned param_names_static : 1; // Borrowed for the lifetime of the program
     HmlValue bound_self;    // Object bound as 'self' for extracted methods
     _Atomic int ref_count;
 };
@@ -305,7 +308,8 @@ HmlValue hml_val_function_with_env_rest_named(void *fn_ptr, void *env, int num_p
 void hml_function_set_name(HmlValue fn, const char *name);
 
 // Set parameter names (for named argument support)
-void hml_function_set_param_names(HmlValue fn, const char **param_names, int num_params);
+void hml_function_set_param_names(HmlValue fn, const char *const *param_names, int num_params);
+void hml_function_set_param_names_static(HmlValue fn, const char *const *names, int count);
 
 // Function with parameter names (for named argument support)
 HmlValue hml_val_function_with_params(void *fn_ptr, int num_params, int num_required, int is_async, int has_rest_param, const char *name, const char **param_names);
@@ -318,7 +322,11 @@ HmlValue hml_val_socket(HmlSocket *sock);
 // hml_retain / hml_release are inline wrappers (defined after
 // hml_needs_refcount below) that only call into the runtime for the
 // refcounted types; primitives cost a type compare and nothing else.
-// The _slow variants are the real implementations in value.c.
+// Pass by value so the address of a temporary never escapes into the
+// runtime. This lets GCC and Clang eliminate calls for known literals.
+void hml_retain_value(HmlValue val);
+void hml_release_value(HmlValue val);
+// Pointer entry points for previously generated clients.
 void hml_retain_slow(HmlValue *val);
 void hml_release_slow(HmlValue *val);
 static inline void hml_retain(HmlValue *val);
@@ -638,7 +646,8 @@ static inline HmlValue hml_i64_rshift(HmlValue left, HmlValue right) {
 // retain/release (leak or use-after-free) for values of that type stored in
 // arrays/objects/closures.
 static inline int hml_needs_refcount(HmlValue val) {
-    return val.type == HML_VAL_STRING || val.type == HML_VAL_BUFFER ||
+    if (val.type == HML_VAL_STRING) return val.as.as_string && !val.as.as_string->is_literal;
+    return val.type == HML_VAL_BUFFER ||
            val.type == HML_VAL_ARRAY || val.type == HML_VAL_OBJECT ||
            val.type == HML_VAL_FUNCTION || val.type == HML_VAL_TASK ||
            val.type == HML_VAL_CHANNEL || val.type == HML_VAL_SOCKET ||
@@ -649,10 +658,13 @@ static inline int hml_needs_refcount(HmlValue val) {
 // temporaries are scalars, so the type test happens here and only
 // refcounted values pay for the call and the atomic.
 static inline void hml_retain(HmlValue *val) {
-    if (val && hml_needs_refcount(*val)) hml_retain_slow(val);
+    if (val && hml_needs_refcount(*val)) hml_retain_value(*val);
 }
 static inline void hml_release(HmlValue *val) {
-    if (val && hml_needs_refcount(*val)) hml_release_slow(val);
+    if (val && hml_needs_refcount(*val)) {
+        hml_release_value(*val);
+        val->as.as_ptr = NULL;
+    }
 }
 
 // Fast path: array[i32] access (bounds checked, skip retain for primitives)
@@ -672,16 +684,12 @@ static inline HmlValue hml_array_get_i32_fast(HmlArray *arr, int32_t index) {
 
 // Fast path: Conditional retain (skip for primitives)
 static inline void hml_retain_if_needed(HmlValue *val) {
-    if (hml_needs_refcount(*val)) {
-        hml_retain(val);
-    }
+    hml_retain(val);
 }
 
 // Fast path: Conditional release (skip for primitives)
 static inline void hml_release_if_needed(HmlValue *val) {
-    if (hml_needs_refcount(*val)) {
-        hml_release(val);
-    }
+    hml_release(val);
 }
 
 // Fast path: array[i32] = value (bounds checked, handles refcounting)

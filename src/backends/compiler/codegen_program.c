@@ -6,6 +6,7 @@
  */
 
 #include "codegen_internal.h"
+#include "hemlock_alloc.h"
 
 // ========== PROGRAM CODE GENERATION ==========
 
@@ -163,7 +164,8 @@ void codegen_function_decl(CodegenContext *ctx, Expr *func, const char *name, An
 
     // Generate function signature with closure env for uniform calling convention
     // Even named functions take HmlClosureEnv* as first param (unused, passed as NULL)
-    codegen_write(ctx, "HmlValue hml_fn_%s(HmlClosureEnv *_closure_env", name);
+    codegen_write(ctx, "%sHmlValue hml_fn_%s(HmlClosureEnv *_closure_env",
+                  ctx->target_wasm && is_export ? "" : "static ", name);
     for (int i = 0; i < func->as.function.num_params; i++) {
         char *safe_param = codegen_sanitize_ident(func->as.function.param_names[i]);
         int is_ref = func->as.function.param_is_ref && func->as.function.param_is_ref[i];
@@ -259,7 +261,7 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
     Expr *func = closure->func_expr;
 
     // Generate function signature with environment parameter
-    codegen_write(ctx, "HmlValue %s(HmlClosureEnv *_closure_env", closure->func_name);
+    codegen_write(ctx, "static HmlValue %s(HmlClosureEnv *_closure_env", closure->func_name);
     for (int i = 0; i < func->as.function.num_params; i++) {
         char *safe_param = codegen_sanitize_ident(func->as.function.param_names[i]);
         int is_ref = func->as.function.param_is_ref && func->as.function.param_is_ref[i];
@@ -407,7 +409,7 @@ void codegen_closure_wrapper(CodegenContext *ctx, ClosureInfo *closure) {
     Expr *func = closure->func_expr;
 
     // Generate wrapper that extracts env from function value and calls real implementation
-    codegen_write(ctx, "HmlValue %s_wrapper(HmlValue *_args, int _nargs, void *_env) {\n", closure->func_name);
+    codegen_write(ctx, "static HmlValue %s_wrapper(HmlValue *_args, int _nargs, void *_env) {\n", closure->func_name);
     codegen_indent_inc(ctx);
     codegen_writeln(ctx, "HmlClosureEnv *_closure_env = (HmlClosureEnv*)_env;");
 
@@ -446,6 +448,29 @@ void codegen_closure_wrapper(CodegenContext *ctx, ClosureInfo *closure) {
 
     codegen_indent_dec(ctx);
     codegen_write(ctx, "}\n\n");
+}
+
+// The names belong to the definition and outlive every instance of it.
+void codegen_param_names(CodegenContext *ctx, const char *target, Expr *func) {
+    int count = func->as.function.num_params;
+    if (count == 0) return;
+    int id = ctx->temp_counter++;
+    codegen_indent(ctx);
+    codegen_write(ctx, "static const char *const _param_names%d[] = {", id);
+    for (int i = 0; i < count; i++) {
+        codegen_write(ctx, "%s\"%s\"", i ? ", " : "", func->as.function.param_names[i]);
+    }
+    codegen_write(ctx, "};\n");
+    codegen_writeln(ctx, "hml_function_set_param_names_static(%s, _param_names%d, %d);", target, id, count);
+}
+
+void codegen_module_function_value(CodegenContext *ctx, const char *target, const char *name, Expr *func) {
+    int count = func->as.function.num_params;
+    int required = count_required_params(func->as.function.param_defaults, count);
+    codegen_writeln(ctx, "%s = hml_val_function_rest_named((void*)%sfn_%s, %d, %d, %d, %d, \"%s\");",
+                    target, ctx->current_module->module_prefix, name, count, required,
+                    func->as.function.is_async, func->as.function.rest_param != NULL, name);
+    codegen_param_names(ctx, target, func);
 }
 
 // Helper to generate init function for a module.
@@ -533,28 +558,7 @@ void codegen_module_init(CodegenContext *ctx, CompiledModule *module) {
             // Function definition - already declared as global, just initialize
             char mangled[CODEGEN_MANGLED_NAME_SIZE];
             snprintf(mangled, sizeof(mangled), "%s%s", module->module_prefix, name);
-            int num_required = count_required_params(func->as.function.param_defaults, func->as.function.num_params);
-            int has_rest = func->as.function.rest_param ? 1 : 0;
-
-            // Generate parameter names array for named argument support
-            if (func->as.function.num_params > 0) {
-                int param_names_counter = ctx->temp_counter++;
-                codegen_writeln(ctx, "const char *_param_names%d[%d] = {", param_names_counter, func->as.function.num_params);
-                for (int j = 0; j < func->as.function.num_params; j++) {
-                    codegen_write(ctx, "\"%s\"", func->as.function.param_names[j]);
-                    if (j < func->as.function.num_params - 1) {
-                        codegen_write(ctx, ", ");
-                    }
-                }
-                codegen_writeln(ctx, "};");
-                codegen_writeln(ctx, "%s = hml_val_function_with_params((void*)%sfn_%s, %d, %d, %d, %d, \"%s\", _param_names%d);",
-                              mangled, module->module_prefix, name,
-                              func->as.function.num_params, num_required, func->as.function.is_async, has_rest, name, param_names_counter);
-            } else {
-                codegen_writeln(ctx, "%s = hml_val_function_rest_named((void*)%sfn_%s, %d, %d, %d, %d, \"%s\");",
-                              mangled, module->module_prefix, name,
-                              func->as.function.num_params, num_required, func->as.function.is_async, has_rest, name);
-            }
+            codegen_module_function_value(ctx, mangled, name, func);
         } else if (stmt->type == STMT_LET && stmt->as.let.value) {
             // Non-function let statement - assign to module global
             char mangled[CODEGEN_MANGLED_NAME_SIZE];
@@ -750,7 +754,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
 
             // Generate forward declaration (no attributes in forward decl)
             ctx->output = decl_buffer->stream;
-            codegen_write(ctx, "HmlValue %s(HmlClosureEnv *_closure_env", mangled_fn);
+            codegen_write(ctx, "static HmlValue %s(HmlClosureEnv *_closure_env", mangled_fn);
             for (int j = 0; j < func->as.function.num_params; j++) {
                 char *safe_param = codegen_sanitize_ident(func->as.function.param_names[j]);
                 int is_ref = func->as.function.param_is_ref && func->as.function.param_is_ref[j];
@@ -771,7 +775,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             // Generate implementation with attributes
             ctx->output = impl_buffer->stream;
             codegen_emit_function_attributes(ctx, annotations, annotation_count);
-            codegen_write(ctx, "HmlValue %s(HmlClosureEnv *_closure_env", mangled_fn);
+            codegen_write(ctx, "static HmlValue %s(HmlClosureEnv *_closure_env", mangled_fn);
             for (int j = 0; j < func->as.function.num_params; j++) {
                 char *safe_param = codegen_sanitize_ident(func->as.function.param_names[j]);
                 int is_ref = func->as.function.param_is_ref && func->as.function.param_is_ref[j];
@@ -1092,6 +1096,242 @@ static int extern_fn_uses_structs(Stmt *fn) {
     return 0;
 }
 
+// String literals are distinct mutable values in Hemlock. Most can share
+// immutable storage until an index write, but a value escaping into another
+// binding or a container needs its own identity before that happens. The
+// same analysis rules out folding enum namespaces that escape or are written.
+// Names are conservative across scopes: shadowing can only disable a fast path.
+typedef struct LiteralUse {
+    Expr *expr;
+    const char *binding;
+    struct LiteralUse *next;
+} LiteralUse;
+
+#define USE_BUCKETS 256
+struct LiteralAnalysis {
+    ModuleCacheMap exposed;
+    ModuleCacheMap enums;
+    LiteralUse *uses[USE_BUCKETS];
+    int may_write_strings;
+};
+
+static size_t use_bucket(Expr *expr) {
+    return ((uintptr_t)expr >> 4) % USE_BUCKETS;
+}
+
+static void analyze_stmt(struct LiteralAnalysis *a, Stmt *s);
+
+static void expose_name(struct LiteralAnalysis *a, const char *name) {
+    if (name && module_cache_map_set(&a->exposed, name, a) < 0) {
+        fprintf(stderr, "error: Out of memory recording name use\n");
+        exit(1);
+    }
+}
+
+// A binding can keep its literal until mutation if it never escapes.
+// Other expression results either escape directly or are consumed here.
+static void analyze_expr(struct LiteralAnalysis *a, Expr *e, int escapes, const char *binding) {
+    if (!e) return;
+    switch (e->type) {
+        case EXPR_STRING:
+            if (escapes) {
+                size_t bucket = use_bucket(e);
+                LiteralUse *use = hml_xmalloc(sizeof(*use));
+                *use = (LiteralUse){e, binding, a->uses[bucket]};
+                a->uses[bucket] = use;
+            }
+            break;
+        case EXPR_IDENT:
+            if (escapes) expose_name(a, e->as.ident.name);
+            break;
+        case EXPR_ASSIGN:
+            expose_name(a, e->as.assign.name);
+            analyze_expr(a, e->as.assign.value, 1, NULL);
+            break;
+        case EXPR_CALL: {
+            Expr *fn = e->as.call.func;
+            const char *name = fn->type == EXPR_IDENT ? fn->as.ident.name : NULL;
+            int output = name && (!strcmp(name, "print") || !strcmp(name, "write") || !strcmp(name, "eprint"));
+            if (fn->type == EXPR_GET_PROPERTY) {
+                // byte_ptr() hands out a writable raw pointer. Also consider
+                // method receivers exposed: an object method can mutate self.
+                if (!strcmp(fn->as.get_property.property, "byte_ptr")) a->may_write_strings = 1;
+                analyze_expr(a, fn->as.get_property.object, 1, NULL);
+            } else {
+                analyze_expr(a, fn, 1, NULL);
+            }
+            for (int i = 0; i < e->as.call.num_args; i++)
+                analyze_expr(a, e->as.call.args[i], !output, NULL);
+            break;
+        }
+        case EXPR_FUNCTION:
+            if (e->as.function.param_defaults) {
+                for (int i = 0; i < e->as.function.num_params; i++)
+                    analyze_expr(a, e->as.function.param_defaults[i], 1, NULL);
+            }
+            analyze_stmt(a, e->as.function.body);
+            break;
+        case EXPR_INDEX_ASSIGN: {
+            a->may_write_strings = 1;
+            // A simple string variable can detach through its own slot.
+            // A nested receiver or enum namespace cannot.
+            Expr *obj = e->as.index_assign.object;
+            int expose = obj->type != EXPR_IDENT || module_cache_map_get(&a->enums, obj->as.ident.name);
+            analyze_expr(a, obj, expose, NULL);
+            analyze_expr(a, e->as.index_assign.index, 0, NULL);
+            analyze_expr(a, e->as.index_assign.value, 1, NULL);
+            break;
+        }
+        case EXPR_SET_PROPERTY:
+            analyze_expr(a, e->as.set_property.object, 1, NULL);
+            analyze_expr(a, e->as.set_property.value, 1, NULL);
+            break;
+        case EXPR_GET_PROPERTY: analyze_expr(a, e->as.get_property.object, 0, NULL); break;
+        case EXPR_INDEX:
+            analyze_expr(a, e->as.index.object, 0, NULL);
+            analyze_expr(a, e->as.index.index, 0, NULL);
+            break;
+        case EXPR_ARRAY_LITERAL:
+            for (int i = 0; i < e->as.array_literal.num_elements; i++)
+                analyze_expr(a, e->as.array_literal.elements[i], 1, NULL);
+            break;
+        case EXPR_OBJECT_LITERAL:
+            for (int i = 0; i < e->as.object_literal.num_fields; i++)
+                analyze_expr(a, e->as.object_literal.field_values[i], 1, NULL);
+            break;
+        case EXPR_BINARY:
+            analyze_expr(a, e->as.binary.left, 0, NULL);
+            analyze_expr(a, e->as.binary.right, 0, NULL);
+            break;
+        case EXPR_UNARY: analyze_expr(a, e->as.unary.operand, 0, NULL); break;
+        case EXPR_TERNARY:
+            analyze_expr(a, e->as.ternary.condition, 0, NULL);
+            analyze_expr(a, e->as.ternary.true_expr, escapes, binding);
+            analyze_expr(a, e->as.ternary.false_expr, escapes, binding);
+            break;
+        case EXPR_NULL_COALESCE:
+            analyze_expr(a, e->as.null_coalesce.left, escapes, binding);
+            analyze_expr(a, e->as.null_coalesce.right, escapes, binding);
+            break;
+        case EXPR_OPTIONAL_CHAIN:
+            if (e->as.optional_chain.property && !strcmp(e->as.optional_chain.property, "byte_ptr"))
+                a->may_write_strings = 1;
+            analyze_expr(a, e->as.optional_chain.object, 1, NULL);
+            analyze_expr(a, e->as.optional_chain.index, 0, NULL);
+            for (int i = 0; i < e->as.optional_chain.num_args; i++)
+                analyze_expr(a, e->as.optional_chain.args[i], 1, NULL);
+            break;
+        case EXPR_MATCH:
+            analyze_expr(a, e->as.match_expr.scrutinee, 1, NULL);
+            for (int i = 0; i < e->as.match_expr.num_arms; i++) {
+                analyze_expr(a, e->as.match_expr.arms[i].guard, 0, NULL);
+                analyze_expr(a, e->as.match_expr.arms[i].body, escapes, binding);
+            }
+            break;
+        case EXPR_AWAIT: analyze_expr(a, e->as.await_expr.awaited_expr, 1, NULL); break;
+        case EXPR_STRING_INTERPOLATION:
+            for (int i = 0; i < e->as.string_interpolation.num_parts; i++)
+                analyze_expr(a, e->as.string_interpolation.expr_parts[i], 0, NULL);
+            break;
+        case EXPR_PREFIX_INC: case EXPR_PREFIX_DEC: case EXPR_POSTFIX_INC: case EXPR_POSTFIX_DEC: {
+            Expr *operand = e->type == EXPR_PREFIX_INC ? e->as.prefix_inc.operand :
+                            e->type == EXPR_PREFIX_DEC ? e->as.prefix_dec.operand :
+                            e->type == EXPR_POSTFIX_INC ? e->as.postfix_inc.operand : e->as.postfix_dec.operand;
+            if (operand->type == EXPR_GET_PROPERTY) operand = operand->as.get_property.object;
+            analyze_expr(a, operand, 1, NULL);
+            break;
+        }
+        default: break;
+    }
+}
+
+static void analyze_stmt(struct LiteralAnalysis *a, Stmt *s) {
+    if (!s) return;
+    switch (s->type) {
+        case STMT_LET: analyze_expr(a, s->as.let.value, 1, s->as.let.name); break;
+        case STMT_CONST: analyze_expr(a, s->as.const_stmt.value, 1, s->as.const_stmt.name); break;
+        case STMT_EXPR: analyze_expr(a, s->as.expr, 0, NULL); break;
+        case STMT_RETURN: analyze_expr(a, s->as.return_stmt.value, 1, NULL); break;
+        case STMT_THROW: analyze_expr(a, s->as.throw_stmt.value, 1, NULL); break;
+        case STMT_DEFER: analyze_expr(a, s->as.defer_stmt.call, 0, NULL); break;
+        case STMT_IF:
+            analyze_expr(a, s->as.if_stmt.condition, 0, NULL);
+            analyze_stmt(a, s->as.if_stmt.then_branch);
+            analyze_stmt(a, s->as.if_stmt.else_branch);
+            break;
+        case STMT_WHILE:
+            analyze_expr(a, s->as.while_stmt.condition, 0, NULL);
+            analyze_stmt(a, s->as.while_stmt.body);
+            break;
+        case STMT_LOOP: analyze_stmt(a, s->as.loop_stmt.body); break;
+        case STMT_FOR:
+            analyze_stmt(a, s->as.for_loop.initializer);
+            analyze_expr(a, s->as.for_loop.condition, 0, NULL);
+            analyze_expr(a, s->as.for_loop.increment, 0, NULL);
+            analyze_stmt(a, s->as.for_loop.body);
+            break;
+        case STMT_FOR_IN:
+            analyze_expr(a, s->as.for_in.iterable, 1, NULL);
+            analyze_stmt(a, s->as.for_in.body);
+            break;
+        case STMT_BLOCK:
+            for (int i = 0; i < s->as.block.count; i++) analyze_stmt(a, s->as.block.statements[i]);
+            break;
+        case STMT_TRY:
+            analyze_stmt(a, s->as.try_stmt.try_block);
+            analyze_stmt(a, s->as.try_stmt.catch_block);
+            analyze_stmt(a, s->as.try_stmt.finally_block);
+            break;
+        case STMT_SWITCH:
+            analyze_expr(a, s->as.switch_stmt.expr, 0, NULL);
+            for (int i = 0; i < s->as.switch_stmt.num_cases; i++) {
+                analyze_expr(a, s->as.switch_stmt.case_values[i], 0, NULL);
+                analyze_stmt(a, s->as.switch_stmt.case_bodies[i]);
+            }
+            break;
+        case STMT_ENUM:
+            for (int i = 0; i < s->as.enum_decl.num_variants; i++)
+                analyze_expr(a, s->as.enum_decl.variant_values[i], 0, NULL);
+            break;
+        case STMT_DEFINE_OBJECT:
+            if (s->as.define_object.field_defaults)
+                for (int i = 0; i < s->as.define_object.num_fields; i++)
+                    analyze_expr(a, s->as.define_object.field_defaults[i], 1, NULL);
+            if (s->as.define_object.method_defaults)
+                for (int i = 0; i < s->as.define_object.num_methods; i++)
+                    analyze_expr(a, s->as.define_object.method_defaults[i], 1, NULL);
+            break;
+        case STMT_EXPORT: {
+            Stmt *decl = s->as.export_stmt.declaration;
+            analyze_stmt(a, decl);
+            if (decl && decl->type == STMT_LET) expose_name(a, decl->as.let.name);
+            if (decl && decl->type == STMT_CONST) expose_name(a, decl->as.const_stmt.name);
+            for (int i = 0; i < s->as.export_stmt.num_exports; i++) expose_name(a, s->as.export_stmt.export_names[i]);
+            break;
+        }
+        // FFI string parameters expose a char * to the callee.
+        case STMT_EXTERN_FN: case STMT_IMPORT_FFI: a->may_write_strings = 1; break;
+        default: break;
+    }
+}
+
+int codegen_literal_needs_copy(CodegenContext *ctx, Expr *expr) {
+    struct LiteralAnalysis *a = ctx->literal_analysis;
+    if (!a || !a->may_write_strings) return 0;
+    for (LiteralUse *u = a->uses[use_bucket(expr)]; u; u = u->next) {
+        if (u->expr == expr) return !u->binding || module_cache_map_get(&a->exposed, u->binding) != NULL;
+    }
+    return 0;
+}
+
+Stmt *codegen_constant_enum(CodegenContext *ctx, const char *name) {
+    struct LiteralAnalysis *a = ctx->literal_analysis;
+    if (!a || ctx->current_module || codegen_is_shadow(ctx, name) ||
+        codegen_is_func_param(ctx, name) || codegen_is_block_local(ctx, name) ||
+        module_cache_map_get(&a->exposed, name)) return NULL;
+    return module_cache_map_get(&a->enums, name);
+}
+
 void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
     // Multi-pass approach:
     // 1. First pass through imports to compile all modules
@@ -1114,6 +1354,20 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                 }
             }
         }
+    }
+
+    struct LiteralAnalysis analysis = {0};
+    ctx->literal_analysis = &analysis;
+    module_cache_map_init(&analysis.exposed);
+    module_cache_map_init(&analysis.enums);
+    for (int i = 0; i < stmt_count; i++) {
+        if (stmts[i]->type == STMT_ENUM)
+            module_cache_map_set(&analysis.enums, stmts[i]->as.enum_decl.name, stmts[i]);
+    }
+    for (int i = 0; i < stmt_count; i++) analyze_stmt(&analysis, stmts[i]);
+    if (ctx->module_cache) {
+        for (CompiledModule *m = ctx->module_cache->modules; m; m = m->next)
+            for (int i = 0; i < m->num_statements; i++) analyze_stmt(&analysis, m->statements[i]);
     }
 
     // In-memory buffers for code generation (faster than tmpfile)
@@ -1909,13 +2163,27 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
     }
     ctx->output = saved_for_closures;
 
+    // No more expressions will be generated after the last nested closure.
+    codegen_emit_string_literals(ctx);
+    for (int i = 0; i < USE_BUCKETS; i++) {
+        LiteralUse *use = analysis.uses[i];
+        while (use) {
+            LiteralUse *next = use->next;
+            free(use);
+            use = next;
+        }
+    }
+    module_cache_map_free(&analysis.exposed);
+    module_cache_map_free(&analysis.enums);
+    ctx->literal_analysis = NULL;
+
     // Now generate forward declarations for ALL closures (including nested ones)
     if (ctx->closures) {
         codegen_write(ctx, "// Closure forward declarations\n");
         ClosureInfo *c = ctx->closures;
         while (c) {
             Expr *func = c->func_expr;
-            codegen_write(ctx, "HmlValue %s(HmlClosureEnv *_closure_env", c->func_name);
+            codegen_write(ctx, "static HmlValue %s(HmlClosureEnv *_closure_env", c->func_name);
             for (int i = 0; i < func->as.function.num_params; i++) {
                 char *safe_param = codegen_sanitize_ident(func->as.function.param_names[i]);
                 int is_ref = func->as.function.param_is_ref && func->as.function.param_is_ref[i];
@@ -2008,6 +2276,8 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
             // For WASM, mark exported functions with EMSCRIPTEN_KEEPALIVE
             if (ctx->target_wasm && stmts[i]->type == STMT_EXPORT) {
                 codegen_write(ctx, "EMSCRIPTEN_KEEPALIVE ");
+            } else {
+                codegen_write(ctx, "static ");
             }
             // All functions use closure env as first param for uniform calling convention
             codegen_write(ctx, "HmlValue hml_fn_%s(HmlClosureEnv *_closure_env", name);

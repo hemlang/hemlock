@@ -10,6 +10,21 @@
 #include "codegen_internal.h"
 #include "codegen_expr_internal.h"
 
+// Both direct calls and first-class builtin references pull in the
+// corresponding archive member, including references inside imports.
+static void note_builtin_deps(CodegenContext *ctx, Expr *expr) {
+    if (!expr || expr->type != EXPR_IDENT) return;
+    const char *name = expr->as.ident.name;
+    if (name[0] != '_' || name[1] != '_') return;
+    name += 2;
+    if (!strncmp(name, "lws_", 4)) ctx->deps.http = 1;
+    if (!strncmp(name, "zlib_", 5) || !strncmp(name, "gzip_", 5) ||
+        !strncmp(name, "ecdsa_", 6) || !strcmp(name, "sha1") ||
+        !strcmp(name, "sha256") || !strcmp(name, "sha512") ||
+        !strcmp(name, "md5") || !strcmp(name, "random_bytes") ||
+        !strcmp(name, "crc32") || !strcmp(name, "adler32")) ctx->deps.crypto = 1;
+}
+
 // Check if an expression is side-effect-free for the purpose of borrowing a
 // receiver local variable (cannot reassign or free the borrowed variable).
 static int expr_is_pure_for_borrow(Expr *e) {
@@ -47,6 +62,7 @@ static char* codegen_expr_maybe_borrowed(CodegenContext *ctx, Expr *expr, int al
     *out_borrowed = 0;
     if (allow_borrow && expr && expr->type == EXPR_IDENT) {
         char *tmp = codegen_temp(ctx);
+        note_builtin_deps(ctx, expr);
         return codegen_expr_ident_borrowed(ctx, expr, tmp, out_borrowed);
     }
     return codegen_expr(ctx, expr);
@@ -128,6 +144,13 @@ static void emit_capture(CodegenContext *ctx, const char *env_name,
     free(safe_cap);
 }
 
+static void emit_literal(CodegenContext *ctx, const char *result, const char *str, int copy) {
+    int id = codegen_intern_literal(ctx, str);
+    codegen_writeln(ctx, "HmlValue %s = %s(HmlValue){ .type = HML_VAL_STRING, "
+                    ".as.as_string = (HmlString *)&_str_lit_%d }%s;",
+                    result, copy ? "hml_value_deep_copy(" : "", id, copy ? ")" : "");
+}
+
 char* codegen_expr(CodegenContext *ctx, Expr *expr) {
     return codegen_expr_with_binding(ctx, expr, NULL);
 }
@@ -161,12 +184,9 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             codegen_writeln(ctx, "HmlValue %s = hml_val_bool(%d);", result, expr->as.boolean);
             break;
 
-        case EXPR_STRING: {
-            char *escaped = codegen_escape_string(expr->as.string);
-            codegen_writeln(ctx, "HmlValue %s = hml_val_string(\"%s\");", result, escaped);
-            free(escaped);
+        case EXPR_STRING:
+            emit_literal(ctx, result, expr->as.string, codegen_literal_needs_copy(ctx, expr));
             break;
-        }
 
         case EXPR_RUNE:
             codegen_writeln(ctx, "HmlValue %s = hml_val_rune(%u);", result, expr->as.rune);
@@ -177,6 +197,7 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             break;
 
         case EXPR_IDENT:
+            note_builtin_deps(ctx, expr);
             codegen_expr_ident(ctx, expr, result);
             break;
 
@@ -251,6 +272,7 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
 
 
         case EXPR_CALL:
+            note_builtin_deps(ctx, expr->as.call.func);
             codegen_expr_call(ctx, expr, result);
             break;
 
@@ -673,8 +695,7 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             char *value = codegen_expr(ctx, expr->as.index_assign.value);
 
             // For string index assignment on a plain variable, pass the
-            // variable's slot so pooled (immortal) 1-char literals can be
-            // copy-on-written instead of corrupting the shared ASCII pool.
+            // variable's slot so immortal literals detach before mutation.
             // string_lvalue is "&var" (or the pointer itself for ref params),
             // or NULL when the target is not a simple variable.
             char *string_lvalue = NULL;
@@ -949,19 +970,6 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                 int has_rest = expr->as.function.rest_param ? 1 : 0;
                 codegen_writeln(ctx, "HmlValue %s = hml_val_function_rest((void*)%s, %d, %d, %d, %d);",
                               result, func_name, expr->as.function.num_params, num_required, expr->as.function.is_async, has_rest);
-                // Set parameter names for named argument support
-                if (expr->as.function.num_params > 0) {
-                    int param_names_counter = ctx->temp_counter++;
-                    codegen_writeln(ctx, "const char *_param_names%d[%d] = {", param_names_counter, expr->as.function.num_params);
-                    for (int i = 0; i < expr->as.function.num_params; i++) {
-                        codegen_write(ctx, "\"%s\"", expr->as.function.param_names[i]);
-                        if (i < expr->as.function.num_params - 1) {
-                            codegen_write(ctx, ", ");
-                        }
-                    }
-                    codegen_writeln(ctx, "};");
-                    codegen_writeln(ctx, "hml_function_set_param_names(%s, _param_names%d, %d);", result, param_names_counter, expr->as.function.num_params);
-                }
             } else if (ctx->shared_env_name) {
                 // Store the captured variable names and their shared env indices
                 closure->captured_vars = malloc(captured->num_vars * sizeof(char*));
@@ -998,19 +1006,6 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                 codegen_writeln(ctx, "hml_closure_env_retain(%s);", ctx->shared_env_name);
                 codegen_writeln(ctx, "HmlValue %s = hml_val_function_with_env_rest((void*)%s, (void*)%s, %d, %d, %d, %d);",
                               result, func_name, ctx->shared_env_name, expr->as.function.num_params, num_required, expr->as.function.is_async, has_rest);
-                // Set parameter names for named argument support
-                if (expr->as.function.num_params > 0) {
-                    int param_names_counter = ctx->temp_counter++;
-                    codegen_writeln(ctx, "const char *_param_names%d[%d] = {", param_names_counter, expr->as.function.num_params);
-                    for (int i = 0; i < expr->as.function.num_params; i++) {
-                        codegen_write(ctx, "\"%s\"", expr->as.function.param_names[i]);
-                        if (i < expr->as.function.num_params - 1) {
-                            codegen_write(ctx, ", ");
-                        }
-                    }
-                    codegen_writeln(ctx, "};");
-                    codegen_writeln(ctx, "hml_function_set_param_names(%s, _param_names%d, %d);", result, param_names_counter, expr->as.function.num_params);
-                }
             } else {
                 // No shared environment - create a per-closure environment (original behavior)
                 closure->captured_vars = malloc(captured->num_vars * sizeof(char*));
@@ -1044,21 +1039,9 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                         emit_capture(ctx, env_name_buf, i, captured->vars[i]);
                     }
                 }
-                // Set parameter names for named argument support
-                if (expr->as.function.num_params > 0) {
-                    int param_names_counter = ctx->temp_counter++;
-                    codegen_writeln(ctx, "const char *_param_names%d[%d] = {", param_names_counter, expr->as.function.num_params);
-                    for (int i = 0; i < expr->as.function.num_params; i++) {
-                        codegen_write(ctx, "\"%s\"", expr->as.function.param_names[i]);
-                        if (i < expr->as.function.num_params - 1) {
-                            codegen_write(ctx, ", ");
-                        }
-                    }
-                    codegen_writeln(ctx, "};");
-                    codegen_writeln(ctx, "hml_function_set_param_names(%s, _param_names%d, %d);", result, param_names_counter, expr->as.function.num_params);
-                }
             }
 
+            codegen_param_names(ctx, result, expr);
             scope_free(func_scope);
             free_var_set_free(free_vars);
             free_var_set_free(captured);
@@ -1482,20 +1465,18 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
 
         case EXPR_STRING_INTERPOLATION: {
             // Build the string by concatenating parts
-            codegen_writeln(ctx, "HmlValue %s = hml_val_string(\"\");", result);
+            emit_literal(ctx, result, "", 0);
 
             for (int i = 0; i <= expr->as.string_interpolation.num_parts; i++) {
                 // Add string part (there are num_parts+1 string parts)
                 if (expr->as.string_interpolation.string_parts[i] &&
                     strlen(expr->as.string_interpolation.string_parts[i]) > 0) {
-                    char *escaped = codegen_escape_string(expr->as.string_interpolation.string_parts[i]);
                     char *part_temp = codegen_temp(ctx);
-                    codegen_writeln(ctx, "HmlValue %s = hml_val_string(\"%s\");", part_temp, escaped);
+                    emit_literal(ctx, part_temp, expr->as.string_interpolation.string_parts[i], 0);
                     codegen_writeln(ctx, "HmlValue _concat%d = hml_string_concat(%s, %s);", ctx->temp_counter, result, part_temp);
                     codegen_writeln(ctx, "hml_release(&%s);", result);
                     codegen_writeln(ctx, "hml_release(&%s);", part_temp);
                     codegen_writeln(ctx, "%s = _concat%d;", result, ctx->temp_counter);
-                    free(escaped);
                     free(part_temp);
                 }
 

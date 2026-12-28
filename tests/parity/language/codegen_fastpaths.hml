@@ -1,0 +1,95 @@
+// Equal literals can share storage. An actual alias must still see writes.
+let a = "hello";
+let b = "hello";
+a[0] = 'H';
+print(a);
+print(b);
+let original = "hello";
+let alias = original;
+alias[0] = 'J';
+print(original);
+print("hello");
+let wide = "café with more than 23 bytes";
+print(wide.length, wide.byte_length);
+wide[3] = 'e';
+print(wide);
+let items = ["same", "same"];
+items[0][0] = 'S';
+print(items[0], items[1]);
+
+enum Level { LOW = -1, MEDIUM, HIGH }
+
+fn describe(value) {
+    switch (value) {
+        case Level.LOW: print("low");
+        case Level.MEDIUM: print("medium"); break;
+        default: print("other"); break;
+        case Level.HIGH: print("high"); break;
+    }
+}
+
+describe(Level.LOW);
+describe(u16(1));
+describe(0.0);
+describe(0.5);
+describe("1");
+describe(null);
+describe(u32(4294967295));
+describe(18446744073709551615);
+
+fn select_int(x) {
+    switch (x) {
+        case -2: return "negative";
+        case 65: return "integer";
+    }
+    return "miss";
+}
+print(select_int(i8(-2)));
+print(select_int('A'));
+print(select_int(i64(65)));
+switch ('A') {
+    case 'A': print("rune"); break;
+    default: print("miss");
+}
+
+// Duplicate and computed cases must keep the first match and lazy evaluation.
+fn unexpected() { throw "unreachable case"; }
+switch (1) {
+    case Level.HIGH: print("first"); break;
+    case 1: print("second"); break;
+}
+switch (2) {
+    case 2: print("lazy"); break;
+    case unexpected(): print("unreachable");
+}
+
+// Repeated creation and release of closures sharing a parameter table.
+fn make_offset(offset) {
+    return fn(left, right) { return offset + left - right; };
+}
+for (let i = 0; i < 3; i++) {
+    let apply = make_offset(i);
+    print(apply(right: 2, left: 10));
+}
+
+fn nested(fail) {
+    try {
+        try {
+            if (fail) { throw "boom"; }
+            return "ok";
+        } catch (inner) {
+            print("inner " + inner);
+            throw inner;
+        } finally {
+            print("inner finally");
+        }
+    } catch (outer) {
+        print("outer " + outer);
+        return "caught";
+    } finally {
+        print("outer finally");
+    }
+}
+print(nested(false));
+print(nested(true));
+try { throw "after return"; } catch (last) { print(last); }
