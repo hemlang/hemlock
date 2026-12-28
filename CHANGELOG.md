@@ -22,26 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cold error paths and inline conversion/bounds fast paths (`hemlockc` + runtime)**: marked runtime throw/error helpers `cold`, annotated overflow/div0/bounds error branches with `HML_UNLIKELY`, folded `hml_array_get_i32_fast`/`hml_array_set_i32_fast` bounds checks to a single unsigned comparison, and added inline fast paths for `hml_convert_to_type` and `hml_parse_string_to_type` so C optimizers fold no-op typed-variable conversions and lossless integer/float widenings in hot loops.
 - **`hemlockc` loop range-check elimination and typed-array loop hoisting**: canonical `for (let i = <const>=0; i < <bound>; i++)` loops with sound alias/mutation analysis now emit a guarded fast path (`HML_LIKELY`) that hoists array pointers, `elements` data pointers, typed scalar parameters, and outer typed accumulators, eliminating per-iteration bounds checks and boxing on dense `array<i32>`/`array<i64>`/`array<f32>`/`array<f64>` and untyped `array` loops while preserving exact fallback semantics for sparse arrays (`has_holes`), out-of-bounds indices, and runtime errors.
 
-## [2.18.0] - 2026-12-08
-
-### Added
-
-- **`obj.entries()` and `obj.values()`** built-in object methods, parity with `keys()` (#710).
-- **Chainable array mutators**: `sort()`, `reverse()`, and `fill()` now return the array in both backends (#710).
-- **Operand type-error hints**: arithmetic/binary operand type errors explain the types involved and hint at explicit conversions (#710).
-- **stdin/stdout and input-file documentation**: new `docs/advanced/file-io.md` patterns and updated array-capacity guidance (#710).
-
-### Fixed
-
-- **WebSocket thread safety, framing, accept queuing, and concurrent lifetime safety** (#711, #715):
-  - Interpreter sends are serialized through the libwebsockets service thread with locked send/receive queues; oversized messages (>4 KB) are reassembled into a single message in both backends; `WebSocketServer.accept()` queues concurrent pending connections instead of dropping them.
-  - Concurrent `close()` vs `recv()`/`send_*()`/`is_closed()`/`accept()`/`server_close()` across spawned tasks is lifetime-safe in both backends (idempotent close + refcounted connection/server handles; generation-tagged handle tables in the compiled runtime; removed the 4,096 lifetime server connection cap).
-  - Serialized all `lws_create_context` / `lws_context_destroy` calls and persistent `ssl_http_context` access across threads; hardened HTTP streaming shutdown with atomic lifecycle flags and `lws_cancel_service()` wakeup before `pthread_join`.
-- **Socket IPv6 parity, EINTR retry, catchable `sendto()`, and `read_all()` EOF** (#715): added `AF_INET6` support to compiled `bind`/`accept`/`sendto`/`recvfrom`, EINTR retry and catchable errors in `sendto()`, and fixed `TcpStream.read_all()` / `UnixStream.read_all()` on immediate EOF returning a 0-length buffer instead of throwing on `buffer(0)`.
-- **Compiler/interpreter parity** (#714): fixed divergences across unboxing, closures, modules/variadic exports, FFI `bool` returns, catchable directory operations, and copy-on-write string synchronization.
-- **Concurrency, memory safety, and defer correctness** (#713): eliminated shared-AST inline-cache data races, `>32`-binding double-free, top-level `defer` use-after-free, and wide-call `padded_args[8]` stack overflow.
-- **Block-scoped `let` shadowing and interpreter task-drain shutdown** (#712): fixed `hemlockc` writes to a block-local `let` erroneously resolving to a later top-level `let` of the same name, and drained active unjoined worker tasks (bounded for detached daemons) before freeing shared AST/environments/registries on interpreter exit.
-
 ## [2.19.0] - 2026-12-27
 
 ### Performance
@@ -69,6 +49,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - **`ch.send()` was documented as copying its value** (#717). `docs/advanced/memory-ownership.md` said `ch.send(data)` deep-copies, and its Best Practices example freed `data` right after sending it, a use-after-free once the receiver reads it. Both backends retain the sent value and hand the receiver the same reference. The example now hands ownership to the receiver (or sends a copy the sender made itself), the Summary table says send transfers a reference, and `docs/reference/concurrency-api.md` states that `send()` does not copy, unlike `spawn()` arguments. New parity test `tests/parity/builtins/channel_send_aliases.hml` checks the aliasing on both backends.
+
+## [2.18.0] - 2026-12-08
+
+### Added
+
+- **`obj.entries()` and `obj.values()`** built-in object methods, parity with `keys()` (#710).
+- **Chainable array mutators**: `sort()`, `reverse()`, and `fill()` now return the array in both backends (#710).
+- **Operand type-error hints**: arithmetic/binary operand type errors explain the types involved and hint at explicit conversions (#710).
+- **stdin/stdout and input-file documentation**: new `docs/advanced/file-io.md` patterns and updated array-capacity guidance (#710).
+
+### Fixed
+
+- **WebSocket thread safety, framing, accept queuing, and concurrent lifetime safety** (#711, #715):
+  - Interpreter sends are serialized through the libwebsockets service thread with locked send/receive queues; oversized messages (>4 KB) are reassembled into a single message in both backends; `WebSocketServer.accept()` queues concurrent pending connections instead of dropping them.
+  - Concurrent `close()` vs `recv()`/`send_*()`/`is_closed()`/`accept()`/`server_close()` across spawned tasks is lifetime-safe in both backends (idempotent close + refcounted connection/server handles; generation-tagged handle tables in the compiled runtime; removed the 4,096 lifetime server connection cap).
+  - Serialized all `lws_create_context` / `lws_context_destroy` calls and persistent `ssl_http_context` access across threads; hardened HTTP streaming shutdown with atomic lifecycle flags and `lws_cancel_service()` wakeup before `pthread_join`.
+- **Socket IPv6 parity, EINTR retry, catchable `sendto()`, and `read_all()` EOF** (#715): added `AF_INET6` support to compiled `bind`/`accept`/`sendto`/`recvfrom`, EINTR retry and catchable errors in `sendto()`, and fixed `TcpStream.read_all()` / `UnixStream.read_all()` on immediate EOF returning a 0-length buffer instead of throwing on `buffer(0)`.
+- **Compiler/interpreter parity** (#714): fixed divergences across unboxing, closures, modules/variadic exports, FFI `bool` returns, catchable directory operations, and copy-on-write string synchronization.
+- **Concurrency, memory safety, and defer correctness** (#713): eliminated shared-AST inline-cache data races, `>32`-binding double-free, top-level `defer` use-after-free, and wide-call `padded_args[8]` stack overflow.
+- **Block-scoped `let` shadowing and interpreter task-drain shutdown** (#712): fixed `hemlockc` writes to a block-local `let` erroneously resolving to a later top-level `let` of the same name, and drained active unjoined worker tasks (bounded for detached daemons) before freeing shared AST/environments/registries on interpreter exit.
 
 ## [2.15.0] - 2026-11-07
 
