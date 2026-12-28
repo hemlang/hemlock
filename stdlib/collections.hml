@@ -2,250 +2,60 @@
 // This module provides data structures: HashMap, Queue, Stack, Set, LinkedList
 
 // ========== HASHMAP ==========
-// Hash table implementation with separate chaining
-// Key-value storage with O(1) average-case operations
+// C-backed 16-slot SIMD SwissTable with parallel dense key/value arrays.
+// O(1) average-case lookup, insert, delete; O(N) dense iteration.
 export fn HashMap() {
-	let buckets = [];
-	let bucket_count = 16;
-	let item_count = 0;
-	let load_factor = 0.75;
-	// Initialize buckets
-	for (let i = 0; i < bucket_count; i++) {
-		buckets.push([]);
-	}
-	// Helper: modulo operation using native % operator
-	fn mod(a, b) {
-		let result = a % b;
-		// Ensure positive result for negative inputs
-		if (result < 0) {
-			result = result + b;
-		}
-		return result;
-	}
-	// Helper: convert float to integer (truncate towards zero)
-	fn float_to_int(f) {
-		// Use explicit type casting for efficient conversion
-		let result: i32 = f;
-		return result;
-	}
-	// Hash function for various types (djb2 algorithm for strings)
-	fn hash(key) {
-		let value_type = typeof(key);
-		if (value_type == "string") {
-			// djb2 hash algorithm - much better distribution than simple sum.
-			// Run the accumulator in i64 and mask to 31 bits each iteration so
-			// intermediate values never blow past i32 max and trigger the
-			// runtime's checked-arithmetic overflow throw.
-			let h: i64 = 5381;
-			let len = key.byte_length;
-			for (let i = 0; i < len; i++) {
-				let byte_val: i64 = key.byte_at(i);
-				// h = h * 33 + byte_val (using bit shift: h * 33 = h * 32 + h)
-				h = ((h << 5) + h + byte_val) & 2147483647;
-			}
-			return i32(h);
-		}
-		if (value_type == "i32") {
-			let val = key;
-			if (val < 0) {
-				val = -val;
-			}
-			return val;
-		}
-		if (value_type == "i64" || value_type == "u32" || value_type == "u64" || value_type == "i8" ||
-			value_type == "i16" ||
-			value_type == "u8" ||
-			value_type == "u16") {
-			// For other integer types, just convert to basic int
-			let val = key + 0;
-			if (val < 0) {
-				val = -val;
-			}
-			return val;
-		}
-		if (value_type == "f32" || value_type == "f64") {
-			// Convert float to int representation
-			let val = key * 1000;
-			let intval = float_to_int(val);
-			if (intval < 0) {
-				intval = -intval;
-			}
-			return intval;
-		}
-		if (value_type == "bool") {
-			if (key) {
-				return 1;
-			}
-			return 0;
-		}
-		if (value_type == "null") {
-			return 0;
-		}
-		// For other types, use a basic hash
-		return 42;
-	}
-	// Get bucket index
-	fn get_bucket_index(key) {
-		let h = hash(key);
-		if (h < 0) {
-			h = -h;
-		}
-		return mod(h, bucket_count);
-	}
-	// Check if two keys are equal (with numeric type coercion)
-	fn keys_equal(k1, k2) {
-		if (typeof(k1) == typeof(k2)) {
-			return k1 == k2;
-		}
-		// Coerce numeric types for comparison
-		let t1 = typeof(k1);
-		let t2 = typeof(k2);
-		let numeric_types = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"];
-		let is_num1 = false;
-		let is_num2 = false;
-		for (t in numeric_types) {
-			if (t1 == t) { is_num1 = true; }
-			if (t2 == t) { is_num2 = true; }
-		}
-		if (is_num1 && is_num2) {
-			return k1 == k2;
-		}
-		return false;
-	}
-	// Resize when load factor exceeded
-	fn resize() {
-		let old_buckets = buckets;
-		bucket_count = bucket_count * 2;
-		buckets = [];
-		// Declare all loop variables at the top
-		let i = 0;
-		let j = 0;
-		let bucket = null;
-		let entry = null;
-		// Initialize new buckets
-		while (i < bucket_count) {
-			buckets.push([]);
-			i++;
-		}
-		// Rehash all entries
-		item_count = 0;
-		i = 0;
-		while (i < old_buckets.length) {
-			bucket = old_buckets[i];
-			j = 0;
-			while (j < bucket.length) {
-				entry = bucket[j];
-				// Directly add entry to new buckets (can't use self.set here)
-				let idx = get_bucket_index(entry.key);
-				let new_bucket = buckets[idx];
-				new_bucket.push(entry);
-				item_count++;
-				j++;
-			}
-			i++;
-		}
-	}
+	let tbl = __swiss_new();
+	let keys_arr = [];
+	let vals_arr = [];
+
 	return {
 		size: 0,
 		set: fn(key, value) {
-			let idx = get_bucket_index(key);
-			let bucket = buckets[idx];
-			// Check if key exists, update if so
-			for (let i = 0; i < bucket.length; i++) {
-				if (keys_equal(bucket[i].key, key)) {
-					bucket[i].value = value;
-					return null;
-				}
-			}
-			// Add new entry
-			bucket.push({ key, value });
-			item_count++;
-			self.size = item_count;
-			// Resize if load factor exceeded
-			let current_load = item_count + 0;
-			let capacity = bucket_count + 0;
-			if (current_load / capacity > load_factor) {
-				resize();
+			if (__swiss_set(tbl, keys_arr, vals_arr, key, value)) {
+				self.size = keys_arr.length;
 			}
 			return null;
 		},
 		get: fn(key) {
-			let idx = get_bucket_index(key);
-			let bucket = buckets[idx];
-			for (let i = 0; i < bucket.length; i++) {
-				if (keys_equal(bucket[i].key, key)) {
-					return bucket[i].value;
-				}
-			}
-			return null;
+			return __swiss_get(tbl, keys_arr, vals_arr, key);
 		},
 		get_or_default: fn(key, default_value) {
-			return self.get(key) ?? default_value;
+			return __swiss_get(tbl, keys_arr, vals_arr, key) ?? default_value;
 		},
 		has: fn(key) {
-			let idx = get_bucket_index(key);
-			let bucket = buckets[idx];
-			for (let i = 0; i < bucket.length; i++) {
-				if (keys_equal(bucket[i].key, key)) {
-					return true;
-				}
-			}
-			return false;
+			return __swiss_has(tbl, keys_arr, key);
 		},
 		delete: fn(key) {
-			let idx = get_bucket_index(key);
-			let bucket = buckets[idx];
-			for (let i = 0; i < bucket.length; i++) {
-				if (keys_equal(bucket[i].key, key)) {
-					bucket.remove(i);
-					item_count--;
-					self.size = item_count;
-					return true;
-				}
+			if (__swiss_delete(tbl, keys_arr, vals_arr, key)) {
+				self.size = keys_arr.length;
+				return true;
 			}
 			return false;
 		},
 		clear: fn() {
-			buckets = [];
-			for (let i = 0; i < bucket_count; i++) {
-				buckets.push([]);
-			}
-			item_count = 0;
+			__swiss_clear(tbl, keys_arr, vals_arr);
 			self.size = 0;
 			return null;
 		},
 		keys: fn() {
-			let result = [];
-			for (bucket in buckets) {
-				for (entry in bucket) {
-					result.push(entry.key);
-				}
-			}
-			return result;
+			return keys_arr.slice(0, keys_arr.length);
 		},
 		values: fn() {
-			let result = [];
-			for (bucket in buckets) {
-				for (entry in bucket) {
-					result.push(entry.value);
-				}
-			}
-			return result;
+			return vals_arr.slice(0, vals_arr.length);
 		},
 		entries: fn() {
 			let result = [];
-			for (bucket in buckets) {
-				for (entry in bucket) {
-					result.push([entry.key, entry.value]);
-				}
+			let n = keys_arr.length;
+			result.reserve(n);
+			for (let i = 0; i < n; i++) {
+				result.push([keys_arr[i], vals_arr[i]]);
 			}
 			return result;
 		},
 		each: fn(callback) {
-			for (bucket in buckets) {
-				for (entry in bucket) {
-					callback(entry.key, entry.value);
-				}
+			for (let i = 0; i < keys_arr.length; i++) {
+				callback(keys_arr[i], vals_arr[i]);
 			}
 			return null;
 		},
@@ -417,49 +227,44 @@ export fn Stack() {
 // ========== SET ==========
 // Collection of unique values
 // Prevents duplicate entries
-// Now using HashMap internally for O(1) operations
+// Backed directly by the C SIMD SwissTable for single-probe add/has/delete
 
 export fn Set() {
-	let map = HashMap();  // Use HashMap for O(1) lookups
+	let tbl = __swiss_new();
+	let keys_arr = [];
+	let vals_arr = [];
 
 	return {
 		size: 0,
 		add: fn(item) {
-
-			if (!map.has(item)) {
-				map.set(item, true);  // Value doesn't matter, only key matters
-				self.size = map.size;
+			if (__swiss_set(tbl, keys_arr, vals_arr, item, true)) {
+				self.size = keys_arr.length;
 				return true;
 			}
 			return false;
 		},
 		delete: fn(item) {
-
-			if (map.delete(item)) {
-				self.size = map.size;
+			if (__swiss_delete(tbl, keys_arr, vals_arr, item)) {
+				self.size = keys_arr.length;
 				return true;
 			}
 			return false;
 		},
 		has: fn(item) {
-
-			return map.has(item);
+			return __swiss_has(tbl, keys_arr, item);
 		},
 		clear: fn() {
-
-			map.clear();
+			__swiss_clear(tbl, keys_arr, vals_arr);
 			self.size = 0;
 			return null;
 		},
 		values: fn() {
-
-			return map.keys();  // Keys are the set values
+			return keys_arr.slice(0, keys_arr.length);
 		},
 		union: fn(other_set) {
-
 			let result = Set();
-			for (val in map.keys()) {
-				result.add(val);
+			for (let i = 0; i < keys_arr.length; i++) {
+				result.add(keys_arr[i]);
 			}
 			for (val in other_set.values()) {
 				result.add(val);
@@ -467,9 +272,9 @@ export fn Set() {
 			return result;
 		},
 		intersection: fn(other_set) {
-
 			let result = Set();
-			for (val in map.keys()) {
+			for (let i = 0; i < keys_arr.length; i++) {
+				let val = keys_arr[i];
 				if (other_set.has(val)) {
 					result.add(val);
 				}
@@ -477,9 +282,9 @@ export fn Set() {
 			return result;
 		},
 		difference: fn(other_set) {
-
 			let result = Set();
-			for (val in map.keys()) {
+			for (let i = 0; i < keys_arr.length; i++) {
+				let val = keys_arr[i];
 				if (!other_set.has(val)) {
 					result.add(val);
 				}
@@ -487,8 +292,7 @@ export fn Set() {
 			return result;
 		},
 		each: fn(callback) {
-
-			let my_values = map.keys();
+			let my_values = keys_arr.slice(0, keys_arr.length);
 			for (let i = 0; i < my_values.length; i++) {
 				callback(my_values[i], i);
 			}

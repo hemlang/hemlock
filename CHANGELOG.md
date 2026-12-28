@@ -5,6 +5,12 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **SIMD SwissTable-backed `HashMap` and `Set` (`@stdlib/collections`)**: Replaced the pure-Hemlock separate-chaining `HashMap` implementation with a shared C 16-slot SIMD SwissTable (`src/shared/swisstable.h`, SSE2/NEON/portable fallback) paired with dense key/value arrays and single-probe `Set.add()`.
+
 ## [2.18.0] - 2026-12-08
 
 ### Added
