@@ -1848,16 +1848,54 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
     // Build an array of pointers to all statics, then break circular
     // references (self-referential closures) before releasing them.
     codegen_blank_line(ctx);
-    codegen_writeln(ctx, "// Release top-level static variables");
+    codegen_writeln(ctx, "// Release top-level and module static variables");
     codegen_writeln(ctx, "{");
     codegen_indent_inc(ctx);
     codegen_writeln(ctx, "HmlValue *_statics[] = {");
+    int total_statics = 0;
     for (int i = 0; i < ctx->num_main_vars; i++) {
         codegen_writeln(ctx, "    &_main_%s,", ctx->main_vars[i]);
+        total_statics++;
+    }
+    if (ctx->module_cache && ctx->module_cache->modules) {
+        CompiledModule *mod = ctx->module_cache->modules;
+        while (mod) {
+            for (int i = 0; i < mod->num_exports; i++) {
+                if (strncmp(mod->exports[i].mangled_name, mod->module_prefix,
+                            strlen(mod->module_prefix)) != 0) {
+                    continue;
+                }
+                codegen_writeln(ctx, "    &%s,", mod->exports[i].mangled_name);
+                total_statics++;
+            }
+            for (int i = 0; i < mod->num_statements; i++) {
+                Stmt *stmt = mod->statements[i];
+                if (stmt->type == STMT_EXPORT) continue;
+                if (stmt->type == STMT_IMPORT && stmt->as.import_stmt.is_namespace &&
+                    stmt->as.import_stmt.namespace_name != NULL) {
+                    codegen_writeln(ctx, "    &%s%s,",
+                                    mod->module_prefix, stmt->as.import_stmt.namespace_name);
+                    total_statics++;
+                }
+                if (stmt->type == STMT_CONST) {
+                    if (module_find_export(mod, stmt->as.const_stmt.name)) continue;
+                    codegen_writeln(ctx, "    &%s%s,",
+                                    mod->module_prefix, stmt->as.const_stmt.name);
+                    total_statics++;
+                }
+                if (stmt->type == STMT_LET) {
+                    if (module_find_export(mod, stmt->as.let.name)) continue;
+                    codegen_writeln(ctx, "    &%s%s,",
+                                    mod->module_prefix, stmt->as.let.name);
+                    total_statics++;
+                }
+            }
+            mod = mod->next;
+        }
     }
     codegen_writeln(ctx, "};");
-    codegen_writeln(ctx, "hml_break_cycles(_statics, %d);", ctx->num_main_vars);
-    codegen_writeln(ctx, "hml_release_statics(_statics, %d);", ctx->num_main_vars);
+    codegen_writeln(ctx, "hml_break_cycles(_statics, %d);", total_statics);
+    codegen_writeln(ctx, "hml_release_statics(_statics, %d);", total_statics);
     codegen_indent_dec(ctx);
     codegen_writeln(ctx, "}");
 

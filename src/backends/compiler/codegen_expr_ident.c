@@ -80,11 +80,21 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         goto handle_variable;
     }
 
-    // Handle 'self' specially - maps to hml_self global
+    // Handle 'self' specially - maps to hml_self global (borrowed/retained like a variable)
     if (strcmp(expr->as.ident.name, "self") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_self;", result);
-    // Handle I/O builtins as first-class functions
-    } else if (strcmp(expr->as.ident.name, "print") == 0) {
+        if (out_borrowed) {
+            *out_borrowed = 1;
+            return result;
+        }
+        codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
+        return result;
+    }
+
+    // Handle I/O and runtime builtins as first-class functions/constants.
+    // These construct freshly owned HmlValues (ref_count == 1 for hml_val_function)
+    // and return directly without an extra retain.
+    if (strcmp(expr->as.ident.name, "print") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_print, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "println") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_println, 1, 1, 0);", result);
@@ -725,7 +735,12 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "write_u64_le") == 0 || strcmp(expr->as.ident.name, "__write_u64_le") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_write_u64_le, 3, 3, 0);", result);
     } else {
+        goto handle_variable;
+    }
+    return result;
+
 handle_variable:
+    {
         // OPTIMIZATION: Check if this is an unboxed variable (loop counter, accumulator, or typed var)
         // If so, convert the native C type back to HmlValue
         // IMPORTANT: Skip this for function parameters - they are always HmlValue

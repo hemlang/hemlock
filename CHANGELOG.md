@@ -7,9 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+### Performance
 
-- **SIMD SwissTable-backed `HashMap` and `Set` (`@stdlib/collections`)**: Replaced the pure-Hemlock separate-chaining `HashMap` implementation with a shared C 16-slot SIMD SwissTable (`src/shared/swisstable.h`, SSE2/NEON/portable fallback) paired with dense key/value arrays and single-probe `Set.add()`.
+- **Per-thread slab allocator (`src/shared/slab_alloc.c`)**: replaced the global mutex-locked 512-slot `obj_pool` and `fn_pool` in both the compiled runtime and interpreter with lock-free per-thread 16 KiB slabs carved from 1 MiB `mmap` chunks (32/64/128/256 B size classes), a 2-level radix ownership bitmap, lock-free cross-thread remote freelists with slab orphaning/adoption on thread exit, and adaptive `MADV_DONTNEED`/`MADV_FREE_REUSABLE` page return. Supports `HEMLOCK_RT_NOCACHE=1` (auto-enabled under ASan/TSan) and `HEMLOCK_RT_SCRUB=1`.
+- **SIMD SwissTable-backed `HashMap` and `Set` (`@stdlib/collections`)**: replaced the pure-Hemlock separate-chaining `HashMap` implementation with a shared C 16-slot SIMD SwissTable (`src/shared/swisstable.h`, SSE2/NEON/portable fallback) paired with dense key/value arrays and single-probe `Set.add()`.
 
 ## [2.18.0] - 2026-12-08
 
