@@ -307,7 +307,10 @@ Value builtin_apply(Value *args, int num_args, ExecutionContext *ctx) {
         ctx->return_state.is_returning = 0;
         // Skip the body if binding a typed parameter threw
         if (!ctx->exception_state.is_throwing) {
+            int saved_overflow_wrap = ctx->overflow_wrap;
+            ctx->overflow_wrap = fn->overflow_wrap;
             eval_stmt(fn->body, call_env, ctx);
+            ctx->overflow_wrap = saved_overflow_wrap;
         }
 
         // Get return value

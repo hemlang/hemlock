@@ -112,7 +112,7 @@ int hml_sandbox_check(int restriction_flag);
 int hml_sandbox_path_allowed(const char *path, int is_write);
 
 // Throw sandbox violation error
-__attribute__((noreturn)) void hml_sandbox_error(const char *operation);
+__attribute__((noreturn, cold)) void hml_sandbox_error(const char *operation);
 
 // Throw a catchable violation if HML_SANDBOX_RESTRICT_UNSAFE_MEM is active;
 // otherwise return normally
@@ -143,6 +143,8 @@ typedef enum {
 
 // Perform binary operation with automatic type promotion
 HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right);
+// Same as hml_binary_op, but wraps on i32/i64 overflow (@overflow(wrap))
+HmlValue hml_binary_op_wrap(HmlBinaryOp op, HmlValue left, HmlValue right);
 
 // The interpreter's switch uses values_equal_loose: compare numeric
 // operands as doubles, with runes in a separate equality domain. Outside
@@ -171,6 +173,8 @@ typedef enum {
 } HmlUnaryOp;
 
 HmlValue hml_unary_op(HmlUnaryOp op, HmlValue operand);
+// Same as hml_unary_op, but wraps on i32/i64 INT_MIN negation (@overflow(wrap))
+HmlValue hml_unary_op_wrap(HmlUnaryOp op, HmlValue operand);
 
 // Type-preserving ++/-- (u16 wraps at 65536, i64 stays i64, floats keep width)
 HmlValue hml_value_inc(HmlValue val);
@@ -201,14 +205,31 @@ void hml_check_type(HmlValue val, HmlValueType expected, const char *var_name);
 int hml_values_equal(HmlValue left, HmlValue right);
 
 // Type conversion with range checking (used for typed variable declarations)
-HmlValue hml_convert_to_type(HmlValue val, HmlValueType target_type);
+// Inline fast path lets GCC fold away no-op conversions (e.g. assigning an
+// unboxed i32 expression back to an i32 local) and lossless widening casts
+// instead of blocking constant propagation behind an out-of-line runtime call.
+HmlValue hml_convert_to_type_slow(HmlValue val, HmlValueType target_type);
+static inline HmlValue hml_convert_to_type(HmlValue val, HmlValueType target_type) {
+    if (HML_LIKELY(val.type == target_type)) return val;
+    if (val.type == HML_VAL_I32 && target_type == HML_VAL_I64) return hml_val_i64((int64_t)val.as.as_i32);
+    if (val.type == HML_VAL_I32 && target_type == HML_VAL_F64) return hml_val_f64((double)val.as.as_i32);
+    if (val.type == HML_VAL_I64 && target_type == HML_VAL_F64) return hml_val_f64((double)val.as.as_i64);
+    return hml_convert_to_type_slow(val, target_type);
+}
 
 // Type conversion that allows string parsing (for type constructors like i32("42"))
-HmlValue hml_parse_string_to_type(HmlValue val, HmlValueType target_type);
+HmlValue hml_parse_string_to_type_slow(HmlValue val, HmlValueType target_type);
+static inline HmlValue hml_parse_string_to_type(HmlValue val, HmlValueType target_type) {
+    if (HML_LIKELY(val.type == target_type)) return val;
+    if (val.type == HML_VAL_I32 && target_type == HML_VAL_I64) return hml_val_i64((int64_t)val.as.as_i32);
+    if (val.type == HML_VAL_I32 && target_type == HML_VAL_F64) return hml_val_f64((double)val.as.as_i32);
+    if (val.type == HML_VAL_I64 && target_type == HML_VAL_F64) return hml_val_f64((double)val.as.as_i64);
+    return hml_parse_string_to_type_slow(val, target_type);
+}
 
 // Assertions
 void hml_assert(HmlValue condition, HmlValue message);
-__attribute__((noreturn)) void hml_panic(HmlValue message);
+__attribute__((noreturn, cold)) void hml_panic(HmlValue message);
 
 // Command execution
 HmlValue hml_exec(HmlValue command);
@@ -622,22 +643,22 @@ typedef struct HmlExceptionContext {
 HmlExceptionContext* hml_exception_push(void);
 void hml_exception_push_stack(HmlExceptionContext *ctx);
 void hml_exception_pop(void);
-__attribute__((noreturn)) void hml_throw(HmlValue exception_value);
+__attribute__((noreturn, cold)) void hml_throw(HmlValue exception_value);
 HmlValue hml_exception_get_value(void);
 
 // Runtime error helper - throws catchable exception with formatted message
 // Note: This function may return (via longjmp) to an exception handler,
 // but the code after the call site will not execute.
-__attribute__((noreturn)) void hml_runtime_error(const char *format, ...);
+__attribute__((noreturn, cold)) void hml_runtime_error(const char *format, ...);
 
 // Fatal, non-catchable error: prints "Runtime error: <msg>" and exits.
-__attribute__((noreturn)) void hml_fatal_error(const char *message);
+__attribute__((noreturn, cold)) void hml_fatal_error(const char *message);
 
 // Located variant: "[file:line] message" plus source line + caret.
-__attribute__((noreturn)) void hml_runtime_error_loc(const char *format, ...);
+__attribute__((noreturn, cold)) void hml_runtime_error_loc(const char *format, ...);
 
 // Line-only variant: "[line N] message" with no file path or source snippet.
-__attribute__((noreturn)) void hml_runtime_error_line(const char *format, ...);
+__attribute__((noreturn, cold)) void hml_runtime_error_line(const char *format, ...);
 
 // Source context for runtime error messages. Set once at program start by
 // generated main(); hml_error_line is updated per statement by generated code.

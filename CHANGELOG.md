@@ -5,6 +5,18 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`@overflow(wrap)` / `@overflow(checked)` function annotation** (both backends): opt-in wrapping two's-complement arithmetic for signed `i32`/`i64` `+`, `-`, `*`, and unary `-` (and counted `for` loop increments) without per-operation overflow checks. Division by zero and `INT_MIN % -1` safety remain enforced.
+- **`hemlockc --lto` and `--cpu <arch>` build flags**: opt-in link-time optimization (`-flto`) and target CPU tuning (`-march=<arch>`, or `-mcpu=<arch>` on Apple Silicon).
+- **`hemlockc --asyncify` flag and automatic WASM `-sASYNCIFY` detection**: WASM builds now automatically strip `-sASYNCIFY` when the compiled program does not import or call `sleep()`, with `--asyncify` / `--no-asyncify` overrides.
+
+### Performance
+
+- **Cold error paths and inline conversion/bounds fast paths (`hemlockc` + runtime)**: marked runtime throw/error helpers `cold`, annotated overflow/div0/bounds error branches with `HML_UNLIKELY`, folded `hml_array_get_i32_fast`/`hml_array_set_i32_fast` bounds checks to a single unsigned comparison, and added inline fast paths for `hml_convert_to_type` and `hml_parse_string_to_type` so C optimizers fold no-op typed-variable conversions and lossless integer/float widenings in hot loops.
+
 ## [2.18.0] - 2026-12-08
 
 ### Added

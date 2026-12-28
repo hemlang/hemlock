@@ -320,6 +320,9 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "__clock") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_clock, 0, 0, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__sleep") == 0) {
+        if (!ctx->current_module || !codegen_path_is_time_module(ctx->current_module->absolute_path)) {
+            ctx->deps.asyncify = 1;
+        }
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_sleep, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__main_loop") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_main_loop, 2, 1, 0);", result);

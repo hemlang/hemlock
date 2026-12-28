@@ -1735,6 +1735,7 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
         // sleep(seconds) - but NOT if 'sleep' is a local/import
         if (strcmp(fn_name, "__sleep") == 0 &&
             expr->as.call.num_args == 1) {
+            ctx->deps.asyncify = 1;
             char *arg = codegen_expr(ctx, expr->as.call.args[0]);
             codegen_writeln(ctx, "hml_sleep(%s);", arg);
             codegen_writeln(ctx, "hml_release(&%s);", arg);
@@ -3290,7 +3291,9 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
                 }
                 free(arg_vals);
 
-                // Generate the inlined expression
+                // Generate the inlined expression using the callee's overflow mode
+                int saved_overflow_wrap = ctx->overflow_wrap;
+                ctx->overflow_wrap = codegen_get_main_func_overflow_wrap(ctx, call_name);
                 char *inline_result = NULL;
                 int returned_param_index = -1;
                 if (return_expr->type == EXPR_IDENT) {
@@ -3307,6 +3310,7 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
                 } else {
                     inline_result = codegen_expr(ctx, return_expr);
                 }
+                ctx->overflow_wrap = saved_overflow_wrap;
                 codegen_writeln(ctx, "%s = %s;", result, inline_result);
 
                 // Release parameter bindings (primitives will be skipped)

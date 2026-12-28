@@ -79,7 +79,10 @@ static Value main_loop_invoke(Value func, ExecutionContext *ctx) {
 
     Environment *call_env = env_new(fn->closure_env);
     ctx->return_state.is_returning = 0;
+    int saved_overflow_wrap = ctx->overflow_wrap;
+    ctx->overflow_wrap = fn->overflow_wrap;
     eval_stmt(fn->body, call_env, ctx);
+    ctx->overflow_wrap = saved_overflow_wrap;
     Value result = ctx->return_state.is_returning ? ctx->return_state.return_value : val_null();
     ctx->return_state.is_returning = 0;
     env_release(call_env);

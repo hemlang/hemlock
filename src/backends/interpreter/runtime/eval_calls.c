@@ -1120,7 +1120,10 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 // default) leaves an exception pending: don't run the body,
                 // or its first failure would replace the real error.
                 if (!ctx->exception_state.is_throwing) {
+                    int saved_overflow_wrap = ctx->overflow_wrap;
+                    ctx->overflow_wrap = fn->overflow_wrap;
                     eval_stmt(fn->body, call_env, ctx);
+                    ctx->overflow_wrap = saved_overflow_wrap;
                 }
 
                 // Execute deferred calls (in LIFO order) before returning

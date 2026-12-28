@@ -85,6 +85,7 @@ typedef struct {
     int *func_param_is_ref;   // Saved ctx->func_param_is_ref
     const char *func_rest_param; // Saved ctx->func_rest_param
     int function_has_try;     // Saved ctx->function_has_try
+    int overflow_wrap;        // Saved ctx->overflow_wrap
 } FuncGenState;
 
 // Recursively check whether a statement tree contains a try statement
@@ -193,7 +194,9 @@ void codegen_add_main_var(CodegenContext *ctx, const char *name);
 int codegen_is_main_var(CodegenContext *ctx, const char *name);
 
 // Main file function definitions
-void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params, int has_rest, int *param_is_ref, Expr *func_ast);
+void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params, int has_rest, int *param_is_ref, Expr *func_ast, int overflow_wrap);
+int codegen_get_main_func_overflow_wrap(CodegenContext *ctx, const char *name);
+int codegen_path_is_time_module(const char *path);
 int codegen_is_main_func(CodegenContext *ctx, const char *name);
 int codegen_get_main_func_params(CodegenContext *ctx, const char *name);
 int codegen_get_main_func_has_rest(CodegenContext *ctx, const char *name);

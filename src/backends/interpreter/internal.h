@@ -78,6 +78,7 @@ struct ExecutionContext {
     // Current source location (for profiler allocation tracking)
     const char *current_source_file;
     int current_line;
+    int overflow_wrap;    // 1 while executing a function annotated with @overflow(wrap)
 };
 
 // ========== OBJECT TYPE REGISTRY ==========
