@@ -120,7 +120,7 @@ brew install pkg-config libffi openssl@3 libwebsockets
   Makefile's `brew --prefix …` calls then return empty and the linker
   can't find the libs. `PATH=/opt/homebrew/bin:$PATH make` is a quick
   one-shot fix.
-- Hemlock supports both Intel (x86_64) and Apple Silicon (arm64) architectures.
+- Prebuilt macOS release binaries are provided for Apple Silicon (arm64); Intel (x86_64) Macs can still build from source.
 
 **Ubuntu/Debian:**
 ```bash

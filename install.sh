@@ -173,6 +173,10 @@ main() {
     arch=$(detect_arch)
     info "Detected platform: ${os}-${arch}"
 
+    if [[ "$os" == "macos" && "$arch" == "x86_64" && -z "$VERSION" ]]; then
+        error "Prebuilt macOS binaries are only provided for Apple Silicon (arm64). Build from source on Intel macOS, or pass --version v2.18.0 for the last Intel release."
+    fi
+
     # Get version
     if [[ -z "$VERSION" ]]; then
         info "Fetching latest version..."
