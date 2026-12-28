@@ -676,6 +676,19 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_mmap_advise, 2, 2, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__mmap_protect") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_mmap_protect, 2, 2, 0);", result);
+    // SIMD SwissTable operations
+    } else if (strcmp(expr->as.ident.name, "__swiss_new") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_new, 0, 0, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_get") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_get, 4, 4, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_has") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_has, 3, 3, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_set") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_set, 5, 5, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_delete") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_delete, 4, 4, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_clear") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_clear, 3, 3, 0);", result);
     // Byte order operations
     } else if (strcmp(expr->as.ident.name, "bswap16") == 0 || strcmp(expr->as.ident.name, "__bswap16") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_bswap16, 1, 1, 0);", result);

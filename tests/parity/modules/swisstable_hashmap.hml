@@ -1,0 +1,81 @@
+import { HashMap, Set } from "@stdlib/collections";
+
+// 1. Cross-type numeric key equality and -0.0 == 0
+let m = HashMap();
+m.set(42, "i32");
+print("cross_i64=" + m.get(i64(42)));
+print("cross_u8=" + m.get(u8(42)));
+print("cross_f64=" + m.get(42.0));
+m.set(42.0, "updated_f64");
+print("cross_size=" + m.size + " val=" + m.get(42));
+
+m.set(0, "zero");
+print("neg_zero=" + m.get(-0.0));
+m.set(-0.0, "neg_zero_updated");
+print("zero_after=" + m.get(0) + " size=" + m.size);
+
+// 2. Bool vs integer separation, null key & null value
+m.set(true, "bool_true");
+m.set(1, "int_one");
+m.set(false, "bool_false");
+print("bool_vs_int=" + m.get(true) + "," + m.get(1) + "," + m.get(false) + "," + m.get(0));
+
+m.set(null, "null_key_val");
+m.set("null_val_key", null);
+print("has_null_key=" + m.has(null) + " get_null_key=" + m.get(null));
+print("has_null_val=" + m.has("null_val_key") + " default=" + m.get_or_default("null_val_key", "fallback"));
+print("missing_default=" + m.get_or_default("nope", "fallback"));
+
+// 3. Copy isolation on keys()/values()
+let ks = m.keys();
+let orig_len = ks.length;
+ks.push("injected");
+print("copy_isolated=" + (m.size == orig_len && !m.has("injected")));
+
+// 4. Heavy resize + delete + reinsert tombstone stress
+let big = HashMap();
+for (let i = 0; i < 600; i++) {
+    big.set("k" + i, i);
+}
+for (let i = 0; i < 600; i = i + 2) {
+    big.delete("k" + i);
+}
+let odd_ok = 0;
+let even_gone = 0;
+for (let i = 0; i < 600; i++) {
+    if (i % 2 == 1) {
+        if (big.get("k" + i) == i) { odd_ok++; }
+    } else {
+        if (!big.has("k" + i)) { even_gone++; }
+    }
+}
+for (let i = 0; i < 600; i = i + 2) {
+    big.set("k" + i, i * 10);
+}
+let total: i64 = 0;
+big.each(fn(k, v) {
+    total = total + i64(v);
+});
+print("stress size=" + big.size + " odd_ok=" + odd_ok + " even_gone=" + even_gone + " total=" + total);
+
+// 5. Clear and reuse
+big.clear();
+print("after_clear=" + big.size + " has_k0=" + big.has("k0"));
+big.set("fresh", 99);
+print("reused=" + big.size + " val=" + big.get("fresh"));
+
+// 6. Set operations and duplicate add
+let s1 = Set();
+let a1 = s1.add("x");
+let a2 = s1.add("x");
+s1.add("y");
+s1.add("z");
+let s2 = Set();
+s2.add("y");
+s2.add("z");
+s2.add("w");
+let u = s1.union(s2);
+let inter = s1.intersection(s2);
+let diff = s1.difference(s2);
+print("set add=" + a1 + "," + a2 + " sizes=" + s1.size + "," + u.size + "," + inter.size + "," + diff.size);
+print("set del=" + s1.delete("y") + "," + s1.delete("y") + " size=" + s1.size);
