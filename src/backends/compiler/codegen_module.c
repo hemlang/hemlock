@@ -283,6 +283,7 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
             }
 
             CompiledModule *imported = module_compile(ctx, resolved);
+            int is_time_mod = codegen_path_is_time_module(resolved);
             free(resolved);
 
             if (!imported) {
@@ -293,10 +294,16 @@ CompiledModule* module_compile(CodegenContext *ctx, const char *absolute_path) {
             // Track import bindings for this module
             if (stmt->as.import_stmt.is_namespace) {
                 // Namespace imports don't need individual bindings - they're accessed via object
+                if (is_time_mod) {
+                    ctx->deps.asyncify = 1;
+                }
             } else {
                 // Named imports: track each import binding
                 for (int j = 0; j < stmt->as.import_stmt.num_imports; j++) {
                     const char *import_name = stmt->as.import_stmt.import_names[j];
+                    if (is_time_mod && strcmp(import_name, "sleep") == 0) {
+                        ctx->deps.asyncify = 1;
+                    }
                     const char *alias = stmt->as.import_stmt.import_aliases[j];
                     const char *bind_name = alias ? alias : import_name;
 

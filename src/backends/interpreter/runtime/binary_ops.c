@@ -113,7 +113,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
         switch (op) {
             case OP_ADD: {
                 int32_t result;
-                if (__builtin_add_overflow(l, r, &result)) {
+                if (__builtin_add_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i32 addition");
                     return val_null();
                 }
@@ -121,7 +121,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
             }
             case OP_SUB: {
                 int32_t result;
-                if (__builtin_sub_overflow(l, r, &result)) {
+                if (__builtin_sub_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i32 subtraction");
                     return val_null();
                 }
@@ -129,7 +129,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
             }
             case OP_MUL: {
                 int32_t result;
-                if (__builtin_mul_overflow(l, r, &result)) {
+                if (__builtin_mul_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i32 multiplication");
                     return val_null();
                 }
@@ -168,7 +168,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
         switch (op) {
             case OP_ADD: {
                 int64_t result;
-                if (__builtin_add_overflow(l, r, &result)) {
+                if (__builtin_add_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i64 addition");
                     return val_null();
                 }
@@ -176,7 +176,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
             }
             case OP_SUB: {
                 int64_t result;
-                if (__builtin_sub_overflow(l, r, &result)) {
+                if (__builtin_sub_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i64 subtraction");
                     return val_null();
                 }
@@ -184,7 +184,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
             }
             case OP_MUL: {
                 int64_t result;
-                if (__builtin_mul_overflow(l, r, &result)) {
+                if (__builtin_mul_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i64 multiplication");
                     return val_null();
                 }
@@ -245,7 +245,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
         switch (op) {
             case OP_ADD: {
                 int64_t result;
-                if (__builtin_add_overflow(l, r, &result)) {
+                if (__builtin_add_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i64 addition");
                     return val_null();
                 }
@@ -253,7 +253,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
             }
             case OP_SUB: {
                 int64_t result;
-                if (__builtin_sub_overflow(l, r, &result)) {
+                if (__builtin_sub_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i64 subtraction");
                     return val_null();
                 }
@@ -261,7 +261,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
             }
             case OP_MUL: {
                 int64_t result;
-                if (__builtin_mul_overflow(l, r, &result)) {
+                if (__builtin_mul_overflow(l, r, &result) && !ctx->overflow_wrap) {
                     runtime_error_at(ctx, line, "Integer overflow: i64 multiplication");
                     return val_null();
                 }
@@ -753,7 +753,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
                         int overflow = (op == OP_ADD) ? __builtin_add_overflow(l, r, &result) :
                                        (op == OP_SUB) ? __builtin_sub_overflow(l, r, &result) :
                                        __builtin_mul_overflow(l, r, &result);
-                        if (overflow) {
+                        if (overflow && !ctx->overflow_wrap) {
                             runtime_error_at(ctx, line, "Integer overflow: i32 arithmetic");
                             goto binary_cleanup;
                         }
@@ -776,7 +776,7 @@ Value eval_binary_values(BinaryOp op, int line, Value left, Value right, Executi
                         int overflow = (op == OP_ADD) ? __builtin_add_overflow(l, r, &result) :
                                        (op == OP_SUB) ? __builtin_sub_overflow(l, r, &result) :
                                        __builtin_mul_overflow(l, r, &result);
-                        if (overflow) {
+                        if (overflow && !ctx->overflow_wrap) {
                             runtime_error_at(ctx, line, "Integer overflow: i64 arithmetic");
                             goto binary_cleanup;
                         }

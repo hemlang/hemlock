@@ -14,6 +14,17 @@
 #include <pthread.h>
 #include <math.h>  // INFINITY/NAN for non-finite float literals in generated code
 
+// Branch prediction and cold-path hints for hot arithmetic & bounds checks
+#if defined(__GNUC__) || defined(__clang__)
+#define HML_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define HML_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define HML_COLD        __attribute__((cold))
+#else
+#define HML_LIKELY(x)   (x)
+#define HML_UNLIKELY(x) (x)
+#define HML_COLD
+#endif
+
 // Forward declarations for heap-allocated types
 typedef struct HmlString HmlString;
 typedef struct HmlArray HmlArray;
@@ -416,8 +427,8 @@ static inline int hml_both_i32(HmlValue left, HmlValue right) {
 // Fast path: i32 addition with overflow detection
 static inline HmlValue hml_i32_add(HmlValue left, HmlValue right) {
     int32_t result;
-    if (__builtin_add_overflow(left.as.as_i32, right.as.as_i32, &result)) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(__builtin_add_overflow(left.as.as_i32, right.as.as_i32, &result))) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Integer overflow: i32 addition");
     }
     return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = result };
@@ -426,8 +437,8 @@ static inline HmlValue hml_i32_add(HmlValue left, HmlValue right) {
 // Fast path: i32 subtraction with overflow detection
 static inline HmlValue hml_i32_sub(HmlValue left, HmlValue right) {
     int32_t result;
-    if (__builtin_sub_overflow(left.as.as_i32, right.as.as_i32, &result)) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(__builtin_sub_overflow(left.as.as_i32, right.as.as_i32, &result))) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Integer overflow: i32 subtraction");
     }
     return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = result };
@@ -436,21 +447,34 @@ static inline HmlValue hml_i32_sub(HmlValue left, HmlValue right) {
 // Fast path: i32 multiplication with overflow detection
 static inline HmlValue hml_i32_mul(HmlValue left, HmlValue right) {
     int32_t result;
-    if (__builtin_mul_overflow(left.as.as_i32, right.as.as_i32, &result)) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(__builtin_mul_overflow(left.as.as_i32, right.as.as_i32, &result))) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Integer overflow: i32 multiplication");
     }
     return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = result };
 }
 
+// Fast path: wrapping i32 arithmetic (@overflow(wrap))
+static inline HmlValue hml_i32_add_wrap(HmlValue left, HmlValue right) {
+    return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = (int32_t)((uint32_t)left.as.as_i32 + (uint32_t)right.as.as_i32) };
+}
+
+static inline HmlValue hml_i32_sub_wrap(HmlValue left, HmlValue right) {
+    return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = (int32_t)((uint32_t)left.as.as_i32 - (uint32_t)right.as.as_i32) };
+}
+
+static inline HmlValue hml_i32_mul_wrap(HmlValue left, HmlValue right) {
+    return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = (int32_t)((uint32_t)left.as.as_i32 * (uint32_t)right.as.as_i32) };
+}
+
 // Fast path: i32 division (with zero and INT32_MIN / -1 checks)
 static inline HmlValue hml_i32_div(HmlValue left, HmlValue right) {
-    if (right.as.as_i32 == 0) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(right.as.as_i32 == 0)) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Division by zero");
     }
-    if (right.as.as_i32 == -1 && left.as.as_i32 == INT32_MIN) {
-        extern __attribute__((noreturn)) void hml_runtime_error(const char *fmt, ...);
+    if (HML_UNLIKELY(right.as.as_i32 == -1 && left.as.as_i32 == INT32_MIN)) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error(const char *fmt, ...);
         hml_runtime_error("Integer overflow: i32 division");
     }
     return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = left.as.as_i32 / right.as.as_i32 };
@@ -458,11 +482,11 @@ static inline HmlValue hml_i32_div(HmlValue left, HmlValue right) {
 
 // Fast path: i32 modulo (with zero check; MIN % -1 is 0, not a trap)
 static inline HmlValue hml_i32_mod(HmlValue left, HmlValue right) {
-    if (right.as.as_i32 == 0) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(right.as.as_i32 == 0)) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Division by zero");
     }
-    if (right.as.as_i32 == -1) {
+    if (HML_UNLIKELY(right.as.as_i32 == -1)) {
         return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = 0 };
     }
     return (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = left.as.as_i32 % right.as.as_i32 };
@@ -537,8 +561,8 @@ static inline int hml_both_i64(HmlValue left, HmlValue right) {
 // Fast path: i64 arithmetic with overflow detection
 static inline HmlValue hml_i64_add(HmlValue left, HmlValue right) {
     int64_t result;
-    if (__builtin_add_overflow(left.as.as_i64, right.as.as_i64, &result)) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(__builtin_add_overflow(left.as.as_i64, right.as.as_i64, &result))) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Integer overflow: i64 addition");
     }
     return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = result };
@@ -546,8 +570,8 @@ static inline HmlValue hml_i64_add(HmlValue left, HmlValue right) {
 
 static inline HmlValue hml_i64_sub(HmlValue left, HmlValue right) {
     int64_t result;
-    if (__builtin_sub_overflow(left.as.as_i64, right.as.as_i64, &result)) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(__builtin_sub_overflow(left.as.as_i64, right.as.as_i64, &result))) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Integer overflow: i64 subtraction");
     }
     return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = result };
@@ -555,31 +579,44 @@ static inline HmlValue hml_i64_sub(HmlValue left, HmlValue right) {
 
 static inline HmlValue hml_i64_mul(HmlValue left, HmlValue right) {
     int64_t result;
-    if (__builtin_mul_overflow(left.as.as_i64, right.as.as_i64, &result)) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(__builtin_mul_overflow(left.as.as_i64, right.as.as_i64, &result))) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Integer overflow: i64 multiplication");
     }
     return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = result };
 }
 
+// Fast path: wrapping i64 arithmetic (@overflow(wrap))
+static inline HmlValue hml_i64_add_wrap(HmlValue left, HmlValue right) {
+    return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = (int64_t)((uint64_t)left.as.as_i64 + (uint64_t)right.as.as_i64) };
+}
+
+static inline HmlValue hml_i64_sub_wrap(HmlValue left, HmlValue right) {
+    return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = (int64_t)((uint64_t)left.as.as_i64 - (uint64_t)right.as.as_i64) };
+}
+
+static inline HmlValue hml_i64_mul_wrap(HmlValue left, HmlValue right) {
+    return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = (int64_t)((uint64_t)left.as.as_i64 * (uint64_t)right.as.as_i64) };
+}
+
 static inline HmlValue hml_i64_div(HmlValue left, HmlValue right) {
-    if (right.as.as_i64 == 0) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(right.as.as_i64 == 0)) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Division by zero");
     }
-    if (right.as.as_i64 == -1 && left.as.as_i64 == INT64_MIN) {
-        extern __attribute__((noreturn)) void hml_runtime_error(const char *fmt, ...);
+    if (HML_UNLIKELY(right.as.as_i64 == -1 && left.as.as_i64 == INT64_MIN)) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error(const char *fmt, ...);
         hml_runtime_error("Integer overflow: i64 division");
     }
     return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = left.as.as_i64 / right.as.as_i64 };
 }
 
 static inline HmlValue hml_i64_mod(HmlValue left, HmlValue right) {
-    if (right.as.as_i64 == 0) {
-        extern __attribute__((noreturn)) void hml_runtime_error_line(const char *fmt, ...);
+    if (HML_UNLIKELY(right.as.as_i64 == 0)) {
+        extern __attribute__((noreturn, cold)) void hml_runtime_error_line(const char *fmt, ...);
         hml_runtime_error_line("Division by zero");
     }
-    if (right.as.as_i64 == -1) {
+    if (HML_UNLIKELY(right.as.as_i64 == -1)) {
         return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = 0 };
     }
     return (HmlValue){ .type = HML_VAL_I64, .as.as_i64 = left.as.as_i64 % right.as.as_i64 };
@@ -673,7 +710,7 @@ static inline void hml_release(HmlValue *val) {
 
 // Fast path: array[i32] access (bounds checked, skip retain for primitives)
 static inline HmlValue hml_array_get_i32_fast(HmlArray *arr, int32_t index) {
-    if (index >= 0 && index < arr->length) {
+    if (HML_LIKELY((uint32_t)index < (uint32_t)arr->length)) {
         HmlValue result = arr->elements[index];
         // OPTIMIZATION: Skip retain for primitive types (i32, i64, f64, bool, etc.)
         if (hml_needs_refcount(result)) {
@@ -682,7 +719,7 @@ static inline HmlValue hml_array_get_i32_fast(HmlArray *arr, int32_t index) {
         return result;
     }
     // Fall through to bounds error
-    extern __attribute__((noreturn)) void hml_runtime_error_loc(const char *fmt, ...);
+    extern __attribute__((noreturn, cold)) void hml_runtime_error_loc(const char *fmt, ...);
     hml_runtime_error_loc("Array index %d out of bounds (length %d)", index, arr->length);
 }
 
@@ -698,13 +735,13 @@ static inline void hml_release_if_needed(HmlValue *val) {
 
 // Fast path: array[i32] = value (bounds checked, handles refcounting)
 static inline void hml_array_set_i32_fast(HmlArray *arr, int32_t index, HmlValue val) {
-    extern __attribute__((noreturn)) void hml_runtime_error(const char *fmt, ...);
+    extern __attribute__((noreturn, cold)) void hml_runtime_error(const char *fmt, ...);
 
-    if (index >= 0 && index < arr->length) {
+    if (HML_LIKELY((uint32_t)index < (uint32_t)arr->length)) {
         // Keep the optimized i32-index path behaviorally identical to
         // hml_array_set(): typed arrays must reject mismatched values before
         // mutating or changing reference counts.
-        if (arr->element_type != HML_VAL_NULL && val.type != arr->element_type) {
+        if (HML_UNLIKELY(arr->element_type != HML_VAL_NULL && val.type != arr->element_type)) {
             hml_runtime_error("Type mismatch in typed array - expected element of specific type");
         }
 

@@ -27,6 +27,7 @@ static void hemlock_signal_handler(int signum) {
     }
 
     // Execute handler body
+    ctx->overflow_wrap = handler->overflow_wrap;
     eval_stmt(handler->body, func_env, ctx);
 
     // Cleanup

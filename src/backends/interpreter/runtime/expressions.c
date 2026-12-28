@@ -130,17 +130,17 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                             case VAL_I8: unary_result = val_i8((int8_t)(-(int16_t)operand.as.as_i8)); break;
                             case VAL_I16: unary_result = val_i16((int16_t)(-(int32_t)operand.as.as_i16)); break;
                             case VAL_I32:
-                                if (operand.as.as_i32 == INT32_MIN) {
+                                if (!ctx->overflow_wrap && operand.as.as_i32 == INT32_MIN) {
                                     runtime_error(ctx, "Integer overflow: i32 negation");
                                 } else {
-                                    unary_result = val_i32(-operand.as.as_i32);
+                                    unary_result = val_i32((int32_t)(0u - (uint32_t)operand.as.as_i32));
                                 }
                                 break;
                             case VAL_I64:
-                                if (operand.as.as_i64 == INT64_MIN) {
+                                if (!ctx->overflow_wrap && operand.as.as_i64 == INT64_MIN) {
                                     runtime_error(ctx, "Integer overflow: i64 negation");
                                 } else {
-                                    unary_result = val_i64(-operand.as.as_i64);
+                                    unary_result = val_i64((int64_t)(0ull - (uint64_t)operand.as.as_i64));
                                 }
                                 break;
                             case VAL_U8: unary_result = val_i16(-(int16_t)operand.as.as_u8); break;  // promote to i16
@@ -411,6 +411,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                             bound_fn->ref_count = 1;
                             bound_fn->is_bound = 1;  // Mark as bound - don't free param arrays
                             bound_fn->borrows_ast_params = orig_fn->borrows_ast_params;
+                            bound_fn->overflow_wrap = orig_fn->overflow_wrap;
 
                             // Release the original function value - bound_fn shares param arrays
                             // with it via AST borrowing, so the data remains valid even after
@@ -920,6 +921,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             fn->ref_count = 1;
             fn->is_bound = 0;
             fn->borrows_ast_params = 1;  // All param arrays point to AST data
+            fn->overflow_wrap = 0;
 
             return val_function(fn);
         }
@@ -1691,7 +1693,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     ctx->return_state.is_returning = 0;
                     // Skip the body if binding a typed parameter threw
                     if (!ctx->exception_state.is_throwing) {
+                        int saved_overflow_wrap = ctx->overflow_wrap;
+                        ctx->overflow_wrap = fn->overflow_wrap;
                         eval_stmt(fn->body, call_env, ctx);
+                        ctx->overflow_wrap = saved_overflow_wrap;
                     }
 
                     // Get return value

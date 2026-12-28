@@ -258,7 +258,9 @@ typedef struct {
     const char *sandbox_root;    // Optional sandbox root directory for file access
     int target_wasm;             // Target WebAssembly via Emscripten (--target wasm)
     int wasm_threads;            // Enable pthreads in WASM (Web Workers + SharedArrayBuffer)
-    int wasm_asyncify;           // Link WASM with -sASYNCIFY (needed by sleep(); default: on)
+    int wasm_asyncify;           // -1 = auto (strip when sleep() unused), 0 = off, 1 = on
+    int lto;                     // Enable link-time optimization (-flto)
+    const char *cpu;             // Target CPU architecture (-march=<cpu> / -mcpu=<cpu>)
 } Options;
 
 static void print_usage(const char *progname) {
@@ -270,6 +272,8 @@ static void print_usage(const char *progname) {
     fprintf(stderr, "  --emit-c <f>    Write generated C to file\n");
     fprintf(stderr, "  -k, --keep-c    Keep generated C file after compilation\n");
     fprintf(stderr, "  -O<level>       Optimization level (0-3, default: 3)\n");
+    fprintf(stderr, "  --lto           Enable link-time optimization (-flto)\n");
+    fprintf(stderr, "  --cpu <arch>    Tune/target CPU architecture (e.g. native, x86-64-v3)\n");
 #ifdef __APPLE__
     fprintf(stderr, "  --cc <path>     C compiler to use (default: clang)\n");
 #else
@@ -293,7 +297,9 @@ static void print_usage(const char *progname) {
     fprintf(stderr, "  --target wasm   Compile for WebAssembly via Emscripten (emcc)\n");
     fprintf(stderr, "  --threads       Enable threading in WASM (Web Workers + SharedArrayBuffer)\n");
     fprintf(stderr, "                  Requires: --target wasm, browser COOP/COEP headers\n");
-    fprintf(stderr, "  --no-asyncify   Link WASM without -sASYNCIFY (smaller/faster, but sleep()\n");
+    fprintf(stderr, "  --asyncify      Force -sASYNCIFY in WASM builds (default: auto-detected\n");
+    fprintf(stderr, "                  from sleep() usage; stripped when unused)\n");
+    fprintf(stderr, "  --no-asyncify   Force WASM without -sASYNCIFY (smaller/faster, but sleep()\n");
     fprintf(stderr, "                  stops working: drive frames with main_loop() instead)\n");
     fprintf(stderr, "  -v, --verbose   Verbose output\n");
     fprintf(stderr, "  -h, --help      Show this help message\n");
@@ -330,7 +336,9 @@ static Options parse_args(int argc, char **argv) {
         .sandbox_root = NULL,
         .target_wasm = 0,
         .wasm_threads = 0,
-        .wasm_asyncify = 1       // Asyncify ON by default so sleep() works in WASM
+        .wasm_asyncify = -1,     // Auto-detect: only link -sASYNCIFY when sleep() is referenced
+        .lto = 0,
+        .cpu = NULL
     };
 
     // Static-by-default on Linux (since 2.6.0): the host's shared libraries —
@@ -426,8 +434,17 @@ static Options parse_args(int argc, char **argv) {
                 fprintf(stderr, "Unknown target: %s (supported: wasm)\n", argv[i]);
                 exit(1);
             }
+        } else if (strcmp(argv[i], "--lto") == 0) {
+            opts.lto = 1;
+        } else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
+            opts.cpu = argv[++i];
+        } else if (strcmp(argv[i], "--cpu") == 0) {
+            fprintf(stderr, "Error: --cpu requires an architecture argument (e.g. --cpu native)\n");
+            exit(1);
         } else if (strcmp(argv[i], "--threads") == 0) {
             opts.wasm_threads = 1;
+        } else if (strcmp(argv[i], "--asyncify") == 0) {
+            opts.wasm_asyncify = 1;
         } else if (strcmp(argv[i], "--no-asyncify") == 0) {
             opts.wasm_asyncify = 0;
         } else if (argv[i][0] == '-') {
@@ -454,10 +471,25 @@ static Options parse_args(int argc, char **argv) {
         exit(1);
     }
 
-    // Validate --no-asyncify requires --target wasm
-    if (!opts.wasm_asyncify && !opts.target_wasm) {
-        fprintf(stderr, "Error: --no-asyncify requires --target wasm\n");
+    // Validate --asyncify / --no-asyncify require --target wasm
+    if (opts.wasm_asyncify != -1 && !opts.target_wasm) {
+        fprintf(stderr, "Error: %s requires --target wasm\n",
+                opts.wasm_asyncify ? "--asyncify" : "--no-asyncify");
         exit(1);
+    }
+
+    // Validate --cpu: disallow with WASM and restrict to safe arch characters
+    if (opts.cpu) {
+        if (opts.target_wasm) {
+            fprintf(stderr, "Error: --cpu is not supported with --target wasm\n");
+            exit(1);
+        }
+        size_t cpu_len = strlen(opts.cpu);
+        if (cpu_len == 0 || cpu_len > 64 ||
+            strspn(opts.cpu, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") != cpu_len) {
+            fprintf(stderr, "Error: invalid --cpu architecture '%s'\n", opts.cpu);
+            exit(1);
+        }
     }
 
     return opts;
@@ -626,10 +658,20 @@ static int can_link_library(const char *cc, const char *paths, const char *lib) 
 static int compile_c(const Options *opts, const char *c_file, RuntimeDeps deps) {
     // Build command
     char cmd[4096];
-    // -fwrapv: generated C relies on two's-complement wrap for narrow-int
-    // and ++/-- semantics; make signed overflow defined instead of UB.
-    char opt_flag[16];
-    snprintf(opt_flag, sizeof(opt_flag), "-O%d -fwrapv", opts->optimize);
+    // -fwrapv: generated C relies on two's-complement wrap for narrow-int,
+    // ++/--, and @overflow(wrap) semantics; make signed overflow defined.
+    char opt_flag[160];
+    int opt_pos = snprintf(opt_flag, sizeof(opt_flag), "-O%d -fwrapv", opts->optimize);
+    if (opts->lto && opt_pos > 0 && (size_t)opt_pos < sizeof(opt_flag)) {
+        opt_pos += snprintf(opt_flag + opt_pos, sizeof(opt_flag) - (size_t)opt_pos, " -flto");
+    }
+    if (opts->cpu && !opts->target_wasm && opt_pos > 0 && (size_t)opt_pos < sizeof(opt_flag)) {
+#if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
+        snprintf(opt_flag + opt_pos, sizeof(opt_flag) - (size_t)opt_pos, " -mcpu=%s", opts->cpu);
+#else
+        snprintf(opt_flag + opt_pos, sizeof(opt_flag) - (size_t)opt_pos, " -march=%s", opts->cpu);
+#endif
+    }
 
     // Determine runtime path
     // Priority: --runtime flag > auto-detect (self dir, install dir, cwd)
@@ -817,13 +859,21 @@ static int compile_c(const Options *opts, const char *c_file, RuntimeDeps deps) 
         }
 
         // -sASYNCIFY: hml_sleep() calls emscripten_sleep(), which only exists
-        // when Asyncify is on. Without the flag Emscripten links a stub that
-        // throws "Please compile your program with async support..." the first
-        // time sleep() runs, so every timed/animated program dies on frame one
-        // in the browser. Asyncify is not free (it instruments the whole
-        // module); --no-asyncify drops it for programs that drive their
-        // frames with main_loop() instead of sleep().
-        const char *asyncify_flag = opts->wasm_asyncify ? "-sASYNCIFY " : "";
+        // when Asyncify is on. Asyncify instruments the entire module (~20-35%
+        // code size and call overhead), so auto-strip it unless the program
+        // actually references sleep() (override with --asyncify / --no-asyncify).
+        int use_asyncify = (opts->wasm_asyncify == -1) ? deps.asyncify : opts->wasm_asyncify;
+        if (opts->verbose) {
+            if (opts->wasm_asyncify == -1) {
+                printf("WASM Asyncify: %s (auto-detected: sleep() %s)\n",
+                       use_asyncify ? "enabled" : "stripped",
+                       deps.asyncify ? "referenced" : "not referenced");
+            } else {
+                printf("WASM Asyncify: %s (explicit flag)\n",
+                       use_asyncify ? "enabled" : "disabled");
+            }
+        }
+        const char *asyncify_flag = use_asyncify ? "-sASYNCIFY " : "";
         if (opts->wasm_threads) {
             // Threaded WASM: pthreads mapped to Web Workers via SharedArrayBuffer
             // -pthread: enable pthreads support (Web Workers)

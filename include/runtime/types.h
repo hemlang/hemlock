@@ -149,6 +149,7 @@ typedef struct {
     int is_bound;              // If true, this is a bound method (don't free param arrays)
     int borrows_ast_params;    // If true, param arrays point to AST (don't free them)
     int is_pooled;             // If true, struct came from function pool (don't free struct)
+    int overflow_wrap;         // 1 if declared with @overflow(wrap)
 } Function;
 
 // Task states

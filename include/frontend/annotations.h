@@ -42,4 +42,8 @@ const char *get_deprecation_message(Annotation **annotations, int count);
 int has_inline_annotation(Annotation **annotations, int count);
 int has_noinline_annotation(Annotation **annotations, int count);
 
+// Overflow mode from @overflow(wrap) / @overflow(checked):
+// returns 1 for wrap, 0 for checked or absent.
+int get_overflow_mode(Annotation **annotations, int count);
+
 #endif // HEMLOCK_ANNOTATIONS_H
