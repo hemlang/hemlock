@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Concurrency, memory safety, and defer correctness** (#713): eliminated shared-AST inline-cache data races, `>32`-binding double-free, top-level `defer` use-after-free, and wide-call `padded_args[8]` stack overflow.
 - **Block-scoped `let` shadowing and interpreter task-drain shutdown** (#712): fixed `hemlockc` writes to a block-local `let` erroneously resolving to a later top-level `let` of the same name, and drained active unjoined worker tasks (bounded for detached daemons) before freeing shared AST/environments/registries on interpreter exit.
 
-## [Unreleased]
+## [2.19.0] - 2026-12-27
 
 ### Performance
 
