@@ -191,6 +191,7 @@ Value env_get(Environment *env, const char *name, ExecutionContext *ctx);
 
 // Function pool - O(1) allocation for closures in hot loops
 Function* fn_pool_alloc(void);
+int object_fields_in_pool_storage(Object *obj);
 
 // Grow an object's field array to at least new_capacity entries.
 // Handles pooled objects (whose fields may point to static pool storage

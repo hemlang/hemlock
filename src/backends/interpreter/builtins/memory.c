@@ -147,9 +147,8 @@ Value builtin_free(Value *args, int num_args, ExecutionContext *ctx) {
             }
         }
         // Free internal data but keep struct alive for cleanup to check freed flag.
-        // For pooled objects, we can't free the fields array here because it may
-        // point to pool-owned storage. obj_pool_free handles this during final cleanup.
-        if (!obj->is_pooled) {
+        // A pooled object can outgrow its inline field storage.
+        if (!obj->is_pooled || !object_fields_in_pool_storage(obj)) {
             free(obj->fields);
         }
         if (obj->type_name) free(obj->type_name);

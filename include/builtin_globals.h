@@ -224,6 +224,13 @@
     X("__regex_error", builtin_regex_error) \
     X("__regex_replace", builtin_regex_replace) \
     X("__regex_replace_all", builtin_regex_replace_all) \
+    /* SwissTable builtins (use stdlib/collections.hml HashMap/Set for public API) */ \
+    X("__swiss_new", builtin_swiss_new) \
+    X("__swiss_get", builtin_swiss_get) \
+    X("__swiss_has", builtin_swiss_has) \
+    X("__swiss_set", builtin_swiss_set) \
+    X("__swiss_delete", builtin_swiss_delete) \
+    X("__swiss_clear", builtin_swiss_clear) \
     /* OS information builtins (use stdlib/os.hml module for public API) */ \
     X("__platform", builtin_platform) \
     X("__arch", builtin_arch) \

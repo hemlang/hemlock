@@ -10,6 +10,7 @@
 
 #include "builtins_internal.h"
 #include "obj_shape.h"
+#include "slab_alloc.h"
 #include <string.h>
 
 /*
@@ -176,7 +177,7 @@ void hml_free(HmlValue ptr_or_buffer) {
             } else {
                 for (int i = 0; i < obj->num_fields; i++) {
                     hml_release(&obj->fields[i].value);
-                    free(obj->fields[i].name);
+                    hml_slab_free(obj->fields[i].name);
                 }
             }
             // Free internal data but keep the struct alive so the refcount

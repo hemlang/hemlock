@@ -8,6 +8,7 @@
  */
 
 #include "hemlock_alloc.h"
+#include "slab_alloc.h"
 #include "builtins_internal.h"
 #include "obj_shape.h"
 
@@ -283,7 +284,7 @@ void hml_object_set_field(HmlValue obj, const char *field, HmlValue val) {
     }
 
     int new_idx = o->num_fields;
-    o->fields[new_idx].name = hml_xstrdup(field);
+    o->fields[new_idx].name = hml_slab_xstrdup(field);
     o->fields[new_idx].value = val;
     hml_retain(&o->fields[new_idx].value);
     o->num_fields++;
@@ -322,7 +323,7 @@ int hml_object_delete_field(HmlValue obj, const char *field) {
 
     // Release the value and free the field name (unified storage)
     hml_release(&o->fields[found_index].value);
-    free(o->fields[found_index].name);
+    hml_slab_free(o->fields[found_index].name);
 
     // Shift remaining field entries down (single memmove for unified storage)
     for (int i = found_index; i < o->num_fields - 1; i++) {

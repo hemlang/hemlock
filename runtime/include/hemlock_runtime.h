@@ -1462,6 +1462,22 @@ HmlValue hml_builtin_write_u32_le(HmlClosureEnv *env, HmlValue ptr, HmlValue off
 HmlValue hml_builtin_write_u64_be(HmlClosureEnv *env, HmlValue ptr, HmlValue offset, HmlValue value);
 HmlValue hml_builtin_write_u64_le(HmlClosureEnv *env, HmlValue ptr, HmlValue offset, HmlValue value);
 
+// ========== SIMD SWISSTABLE OPERATIONS ==========
+
+HmlValue hml_swiss_new(void);
+HmlValue hml_swiss_get(HmlValue tbl, HmlValue keys, HmlValue vals, HmlValue key);
+HmlValue hml_swiss_has(HmlValue tbl, HmlValue keys, HmlValue key);
+HmlValue hml_swiss_set(HmlValue tbl, HmlValue keys, HmlValue vals, HmlValue key, HmlValue val);
+HmlValue hml_swiss_delete(HmlValue tbl, HmlValue keys, HmlValue vals, HmlValue key);
+HmlValue hml_swiss_clear(HmlValue tbl, HmlValue keys, HmlValue vals);
+
+HmlValue hml_builtin_swiss_new(HmlClosureEnv *env);
+HmlValue hml_builtin_swiss_get(HmlClosureEnv *env, HmlValue tbl, HmlValue keys, HmlValue vals, HmlValue key);
+HmlValue hml_builtin_swiss_has(HmlClosureEnv *env, HmlValue tbl, HmlValue keys, HmlValue key);
+HmlValue hml_builtin_swiss_set(HmlClosureEnv *env, HmlValue tbl, HmlValue keys, HmlValue vals, HmlValue key, HmlValue val);
+HmlValue hml_builtin_swiss_delete(HmlClosureEnv *env, HmlValue tbl, HmlValue keys, HmlValue vals, HmlValue key);
+HmlValue hml_builtin_swiss_clear(HmlClosureEnv *env, HmlValue tbl, HmlValue keys, HmlValue vals);
+
 // ========== UTILITY MACROS ==========
 
 // Create a string literal value (compile-time optimization)
