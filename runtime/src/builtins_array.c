@@ -90,6 +90,9 @@ void hml_array_set(HmlValue arr, HmlValue index, HmlValue val) {
     }
 
     // Extend array if needed, filling with nulls (match interpreter behavior)
+    if (idx > a->length) {
+        a->has_holes = 1;
+    }
     while (idx >= a->length) {
         // Grow capacity if needed
         if (a->length >= a->capacity) {
@@ -304,6 +307,8 @@ HmlValue hml_array_slice(HmlValue arr, HmlValue start, HmlValue end) {
     result->elements = hml_xmalloc(result->capacity * sizeof(HmlValue));
     result->element_type = HML_VAL_NULL;
     atomic_store(&result->freed, 0);  // Not freed
+    result->has_holes = 0;
+    hml_record_alloc(sizeof(HmlArray) + (size_t)result->capacity * sizeof(HmlValue));
 
     for (int i = 0; i < new_len; i++) {
         result->elements[i] = a->elements[s + i];
@@ -398,6 +403,8 @@ HmlValue hml_array_concat(HmlValue arr1, HmlValue arr2) {
     }
     result->element_type = HML_VAL_NULL;
     atomic_store(&result->freed, 0);  // Not freed
+    result->has_holes = 0;
+    hml_record_alloc(sizeof(HmlArray) + (size_t)result->capacity * sizeof(HmlValue));
 
     for (int i = 0; i < a1->length; i++) {
         result->elements[i] = a1->elements[i];

@@ -286,6 +286,51 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                 break;
             }
 
+            // OPTIMIZATION: Assigning to a hoisted mutable accumulator in a
+            // range-eliminated loop (e.g. `s = s + x[i] * y[i]`).
+            {
+                const RangeElimScalar *rng_s = codegen_find_range_elim_scalar(ctx, expr->as.assign.name);
+                if (rng_s && rng_s->is_mutable) {
+                    CheckedTypeKind acc_type = (CheckedTypeKind)rng_s->scalar_type;
+                    const char *box_func = checked_type_to_box_func(acc_type);
+                    const char *unbox_cast = checked_type_to_unbox_cast(acc_type);
+                    const char *c_type = checked_type_to_c_type(acc_type);
+                    if (box_func && unbox_cast && c_type) {
+                        CheckedTypeKind rhs_native_type = CHECKED_UNKNOWN;
+                        char *native_rhs = codegen_native_expr(ctx, expr->as.assign.value, &rhs_native_type);
+                        if (native_rhs) {
+                            int exact_or_lossless = (rhs_native_type == acc_type) ||
+                                (acc_type == CHECKED_I64 && rhs_native_type == CHECKED_I32) ||
+                                (acc_type == CHECKED_F64 &&
+                                 (rhs_native_type == CHECKED_I32 ||
+                                  rhs_native_type == CHECKED_I64 ||
+                                  rhs_native_type == CHECKED_F32));
+                            if (exact_or_lossless) {
+                                if (rhs_native_type == acc_type) {
+                                    codegen_writeln(ctx, "%s = %s;", rng_s->c_var, native_rhs);
+                                } else {
+                                    codegen_writeln(ctx, "%s = (%s)(%s);", rng_s->c_var, c_type, native_rhs);
+                                }
+                                codegen_writeln(ctx, "HmlValue %s = %s(%s);", result, box_func, rng_s->c_var);
+                                free(native_rhs);
+                                break;
+                            }
+                            free(native_rhs);
+                        }
+                        char *value = codegen_expr(ctx, expr->as.assign.value);
+                        const char *annot = codegen_get_local_annot(ctx, expr->as.assign.name);
+                        if (annot) {
+                            codegen_writeln(ctx, "%s = hml_convert_to_type(%s, %s);", value, value, annot);
+                        }
+                        codegen_writeln(ctx, "%s = %s(%s);", rng_s->c_var, unbox_cast, value);
+                        codegen_writeln(ctx, "hml_release(&%s);", value);
+                        codegen_writeln(ctx, "HmlValue %s = %s(%s);", result, box_func, rng_s->c_var);
+                        free(value);
+                        break;
+                    }
+                }
+            }
+
             // OPTIMIZATION: Check if assigning to an unboxed variable
             // Allow main variables that have been shadowed by native locals (e.g., while-loop unboxing)
             if (ctx->optimize && ctx->type_ctx &&
@@ -295,6 +340,34 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                     const char *unbox_cast = checked_type_to_unbox_cast(native_type);
                     const char *box_func = checked_type_to_box_func(native_type);
                     if (unbox_cast && box_func) {
+                        // Fast path: RHS is a native C expression of exact or
+                        // lossless-widening type. Avoids boxing, hml_convert_to_type,
+                        // and unboxing on tight numeric/array accumulation loops.
+                        CheckedTypeKind rhs_native_type = CHECKED_UNKNOWN;
+                        char *native_rhs = codegen_native_expr(ctx, expr->as.assign.value, &rhs_native_type);
+                        if (native_rhs) {
+                            int exact_or_lossless = (rhs_native_type == native_type) ||
+                                (native_type == CHECKED_I64 && rhs_native_type == CHECKED_I32) ||
+                                (native_type == CHECKED_F64 &&
+                                 (rhs_native_type == CHECKED_I32 ||
+                                  rhs_native_type == CHECKED_I64 ||
+                                  rhs_native_type == CHECKED_F32));
+                            if (exact_or_lossless) {
+                                char *safe_var_name = codegen_sanitize_ident(expr->as.assign.name);
+                                const char *c_type = checked_type_to_c_type(native_type);
+                                if (rhs_native_type == native_type) {
+                                    codegen_writeln(ctx, "%s = %s;", safe_var_name, native_rhs);
+                                } else {
+                                    codegen_writeln(ctx, "%s = (%s)(%s);", safe_var_name, c_type, native_rhs);
+                                }
+                                codegen_writeln(ctx, "HmlValue %s = %s(%s);", result, box_func, safe_var_name);
+                                free(native_rhs);
+                                free(safe_var_name);
+                                break;
+                            }
+                            free(native_rhs);
+                        }
+
                         char *value = codegen_expr(ctx, expr->as.assign.value);
                         char *safe_var_name = codegen_sanitize_ident(expr->as.assign.name);
                         // Annotated variables enforce their declared type on
@@ -591,6 +664,22 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
         }
 
         case EXPR_INDEX: {
+            // OPTIMIZATION: Range-eliminated array indexing inside a verified loop.
+            // Bounds (0 <= idx < arr->length), array type, and !freed are already
+            // proven by the loop's pre-guard.
+            {
+                const char *c_ctr = NULL;
+                const RangeElimArray *ra = codegen_find_range_elim_array(
+                    ctx, expr->as.index.object, expr->as.index.index, &c_ctr);
+                if (ra && c_ctr) {
+                    codegen_writeln(ctx, "HmlValue %s = %s[%s];", result, ra->c_data_var, c_ctr);
+                    if (ra->elem_type == CHECKED_UNKNOWN) {
+                        codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
+                    }
+                    break;
+                }
+            }
+
             // Note: Type inference for index expressions is disabled.
             // We use runtime type checking for now.
             int idx_is_i32 = 0;
@@ -683,6 +772,62 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
         }
 
         case EXPR_INDEX_ASSIGN: {
+            // OPTIMIZATION: Range-eliminated array element write inside a verified loop.
+            // Bounds (0 <= idx < arr->length), array type, and !freed are already
+            // proven by the loop's pre-guard.
+            {
+                const char *c_ctr = NULL;
+                const RangeElimArray *ra = codegen_find_range_elim_array(
+                    ctx, expr->as.index_assign.object, expr->as.index_assign.index, &c_ctr);
+                if (ra && c_ctr) {
+                    if (ra->elem_type != CHECKED_UNKNOWN) {
+                        CheckedTypeKind rhs_type = CHECKED_UNKNOWN;
+                        char *native_rhs = codegen_native_expr(ctx, expr->as.index_assign.value, &rhs_type);
+                        if (native_rhs) {
+                            CheckedTypeKind et = (CheckedTypeKind)ra->elem_type;
+                            int exact_or_lossless = (rhs_type == et) ||
+                                (et == CHECKED_I64 && rhs_type == CHECKED_I32) ||
+                                (et == CHECKED_F64 &&
+                                 (rhs_type == CHECKED_I32 ||
+                                  rhs_type == CHECKED_I64 ||
+                                  rhs_type == CHECKED_F32));
+                            if (exact_or_lossless) {
+                                const char *c_type = checked_type_to_c_type(et);
+                                const char *box_func = checked_type_to_box_func(et);
+                                const char *field = NULL;
+                                switch (et) {
+                                    case CHECKED_I32: field = "as_i32"; break;
+                                    case CHECKED_I64: field = "as_i64"; break;
+                                    case CHECKED_F32: field = "as_f32"; break;
+                                    case CHECKED_F64: field = "as_f64"; break;
+                                    default: break;
+                                }
+                                if (c_type && box_func && field) {
+                                    char *val_tmp = codegen_temp(ctx);
+                                    if (rhs_type == et) {
+                                        codegen_writeln(ctx, "%s %s = %s;", c_type, val_tmp, native_rhs);
+                                    } else {
+                                        codegen_writeln(ctx, "%s %s = (%s)(%s);", c_type, val_tmp, c_type, native_rhs);
+                                    }
+                                    codegen_writeln(ctx, "%s[%s].as.%s = %s;", ra->c_data_var, c_ctr, field, val_tmp);
+                                    codegen_writeln(ctx, "HmlValue %s = %s(%s);", result, box_func, val_tmp);
+                                    free(val_tmp);
+                                    free(native_rhs);
+                                    break;
+                                }
+                            }
+                            free(native_rhs);
+                        }
+                    }
+                    char *value = codegen_expr(ctx, expr->as.index_assign.value);
+                    codegen_writeln(ctx, "hml_array_set_unchecked(%s, %s, %s, %s);",
+                                    ra->c_arr_var, ra->c_data_var, c_ctr, value);
+                    codegen_writeln(ctx, "HmlValue %s = %s;", result, value);
+                    free(value);
+                    break;
+                }
+            }
+
             // Note: Type inference for index assignment is disabled.
             // We use runtime type checking for now.
             int idx_is_i32 = 0;
@@ -959,6 +1104,7 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             }
             closure->func_expr = expr;
             closure->source_module = ctx->current_module;  // Save module context for function resolution
+            closure->budget_max_allocs = -1;
             closure->overflow_wrap = 0;
             closure->next = ctx->closures;
             ctx->closures = closure;

@@ -41,7 +41,8 @@ struct ClosureInfo {
     int *shared_env_indices;  // Indices into shared env for each captured var, or NULL if not using shared env
     Expr *func_expr;        // The function expression
     CompiledModule *source_module;  // Module where closure was defined (for function resolution)
-    int overflow_wrap;      // 1 if declared with @overflow(wrap)
+    int64_t budget_max_allocs;      // @budget(max_allocs = N): >= 0 enforces limit, -1 = none
+    int overflow_wrap;              // 1 if declared with @overflow(wrap)
     ClosureInfo *next;      // Linked list of closures
 };
 
@@ -131,10 +132,16 @@ typedef struct {
     int inline_depth;       // Current inlining depth (0 = not inlining, max depth prevents code bloat)
     char **local_vars;      // Stack of local variable names
     const char **local_annots; // Declared primitive annotation per local ("HML_VAL_*" or NULL)
+    int *local_array_elem_types;   // Declared typed-array element CheckedTypeKind per local (or CHECKED_UNKNOWN)
+    int *local_param_scalar_types; // Declared primitive scalar param CheckedTypeKind per local (or CHECKED_UNKNOWN)
     char **main_annot_names;   // Annotated main-level variable names
     const char **main_annot_types; // Their HML_VAL_* enum names
     int num_main_annots;
     int main_annot_capacity;
+    char **main_array_elem_names;  // Annotated main-level typed-array variable names
+    int *main_array_elem_types;    // Their element CheckedTypeKind
+    int num_main_array_elems;
+    int main_array_elem_capacity;
     int *local_needs_cleanup; // 0 = none, 1 = HmlValue, CLEANUP_CLOSURE_ENV = environment
     int *local_is_raw;      // Parallel array: 1 = entry is a raw C name (codegen temp),
                             // emitted verbatim by cleanup instead of sanitized
@@ -296,6 +303,8 @@ typedef struct {
     TypeCheckContext *type_ctx;   // Type check context (NULL if --no-type-check)
     int optimize;                 // Optimization level (0 = none, 1+ = optimize)
     int stack_check;              // Enable stack overflow checking (1 = on, 0 = off)
+    int64_t budget_max_allocs;    // Active function's @budget(max_allocs = N), -1 = none
+    struct RangeElimScope *range_elim; // Active range-check-eliminated loop scope stack
 
     // Whether the current function's body contains a try statement. When it
     // does, unboxed native locals are declared `volatile`: try compiles to
@@ -387,6 +396,34 @@ void codegen_blank_line(CodegenContext *ctx);
 __attribute__((format(printf, 3, 4)))
 void codegen_error(CodegenContext *ctx, int line, const char *fmt, ...);
 
+// Range-check elimination & typed-array loop hoisting scope
+#define HML_MAX_RANGE_ELIM_ARRAYS  8
+#define HML_MAX_RANGE_ELIM_SCALARS 8
+
+typedef struct {
+    char *arr_name;          // Hemlock array variable name
+    char *c_arr_var;         // Hoisted HmlArray* C variable name
+    char *c_data_var;        // Hoisted HmlValue* C variable name
+    int elem_type;           // CheckedTypeKind (I32/I64/F32/F64) if typed+dense guarded, else CHECKED_UNKNOWN
+} RangeElimArray;
+
+typedef struct {
+    char *var_name;          // Hemlock scalar parameter or hoisted accumulator name
+    char *c_var;             // Hoisted C scalar variable name
+    int scalar_type;         // CheckedTypeKind (I32/I64/F32/F64)
+    int is_mutable;          // 1 if hoisted mutable accumulator (write back after loop)
+} RangeElimScalar;
+
+typedef struct RangeElimScope {
+    char *counter_name;      // Loop counter variable name
+    char *c_counter_var;     // Unique C int32_t counter variable name
+    RangeElimArray arrays[HML_MAX_RANGE_ELIM_ARRAYS];
+    int num_arrays;
+    RangeElimScalar scalars[HML_MAX_RANGE_ELIM_SCALARS];
+    int num_scalars;
+    struct RangeElimScope *parent;
+} RangeElimScope;
+
 // Helper: Report a compilation warning (prints to stderr, increments warning_count)
 __attribute__((format(printf, 3, 4)))
 void codegen_warning(CodegenContext *ctx, int line, const char *fmt, ...);
@@ -398,6 +435,16 @@ const char *codegen_get_local_annot(CodegenContext *ctx, const char *name);
 void codegen_set_main_annot(CodegenContext *ctx, const char *name, const char *hml_type);
 const char *codegen_get_main_annot(CodegenContext *ctx, const char *name);
 const char *codegen_annot_primitive_name(Type *annotation);
+void codegen_set_local_array_elem_type(CodegenContext *ctx, const char *name, int elem_type);
+int codegen_get_local_array_elem_type(CodegenContext *ctx, const char *name);
+void codegen_set_local_param_scalar_type(CodegenContext *ctx, const char *name, int scalar_type);
+int codegen_get_local_param_scalar_type(CodegenContext *ctx, const char *name);
+void codegen_set_main_array_elem_type(CodegenContext *ctx, const char *name, int elem_type);
+int codegen_get_main_array_elem_type(CodegenContext *ctx, const char *name);
+int codegen_type_to_unboxed_prim(Type *t);
+const RangeElimArray *codegen_find_range_elim_array(CodegenContext *ctx, Expr *obj_expr, Expr *idx_expr, const char **out_c_counter);
+const RangeElimScalar *codegen_find_range_elim_scalar(CodegenContext *ctx, const char *name);
+const char *codegen_find_range_elim_counter(CodegenContext *ctx, const char *name);
 
 // Helper: Check if a variable is local
 int codegen_is_local(CodegenContext *ctx, const char *name);

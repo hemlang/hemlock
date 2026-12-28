@@ -41,6 +41,8 @@
     X("panic", builtin_panic) \
     X("__set_stack_limit", builtin_set_stack_limit) \
     X("__get_stack_limit", builtin_get_stack_limit) \
+    X("__alloc_count", builtin_alloc_count) \
+    X("__alloc_bytes", builtin_alloc_bytes) \
     /* exec/exec_argv: use @stdlib/process for public API */ \
     /* __exec and __exec_argv already registered in env/process section below */ \
     X("spawn", builtin_spawn) \

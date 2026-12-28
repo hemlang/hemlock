@@ -23,11 +23,71 @@ CheckedTypeKind checked_promote(CheckedTypeKind a, CheckedTypeKind b);
 // Example: (a + b) * (c - 1) where a,b,c are unboxed i32
 //   Before: hml_i32_mul(hml_i32_add(a_val, b_val), hml_i32_sub(c_val, one_val))
 //   After:  hml_val_i32((a + b) * (c - 1))
+static CheckedTypeKind codegen_infer_native_type(CodegenContext *ctx, Expr *expr) {
+    if (!expr) return CHECKED_UNKNOWN;
+    if (!ctx->range_elim) {
+        return ctx->type_ctx ? infer_expr_native_type(ctx->type_ctx, expr) : CHECKED_UNKNOWN;
+    }
+    switch (expr->type) {
+        case EXPR_NUMBER:
+            if (expr->as.number.is_float) return CHECKED_F64;
+            if (expr->as.number.is_u64) return CHECKED_U64;
+            if (expr->as.number.int_value > 2147483647LL ||
+                expr->as.number.int_value < -2147483648LL) return CHECKED_I64;
+            return CHECKED_I32;
+        case EXPR_BOOL:
+            return CHECKED_BOOL;
+        case EXPR_IDENT: {
+            if (codegen_find_range_elim_counter(ctx, expr->as.ident.name)) {
+                return CHECKED_I32;
+            }
+            const RangeElimScalar *rs = codegen_find_range_elim_scalar(ctx, expr->as.ident.name);
+            if (rs) {
+                return (CheckedTypeKind)rs->scalar_type;
+            }
+            return ctx->type_ctx ? infer_expr_native_type(ctx->type_ctx, expr) : CHECKED_UNKNOWN;
+        }
+        case EXPR_INDEX: {
+            const RangeElimArray *ra = codegen_find_range_elim_array(
+                ctx, expr->as.index.object, expr->as.index.index, NULL);
+            if (ra && ra->elem_type != CHECKED_UNKNOWN) {
+                return (CheckedTypeKind)ra->elem_type;
+            }
+            return CHECKED_UNKNOWN;
+        }
+        case EXPR_BINARY: {
+            CheckedTypeKind left = codegen_infer_native_type(ctx, expr->as.binary.left);
+            CheckedTypeKind right = codegen_infer_native_type(ctx, expr->as.binary.right);
+            if (left == CHECKED_UNKNOWN || right == CHECKED_UNKNOWN) return CHECKED_UNKNOWN;
+            switch (expr->as.binary.op) {
+                case OP_EQUAL:
+                case OP_NOT_EQUAL:
+                case OP_LESS:
+                case OP_LESS_EQUAL:
+                case OP_GREATER:
+                case OP_GREATER_EQUAL:
+                case OP_AND:
+                case OP_OR:
+                    return CHECKED_BOOL;
+                case OP_DIV:
+                    return CHECKED_F64;
+                default:
+                    return checked_promote(left, right);
+            }
+        }
+        case EXPR_UNARY:
+            if (expr->as.unary.op == UNARY_NOT) return CHECKED_BOOL;
+            return codegen_infer_native_type(ctx, expr->as.unary.operand);
+        default:
+            return ctx->type_ctx ? infer_expr_native_type(ctx->type_ctx, expr) : CHECKED_UNKNOWN;
+    }
+}
+
 char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_type) {
-    if (!ctx->optimize || !ctx->type_ctx || !expr) return NULL;
+    if (!ctx->optimize || (!ctx->type_ctx && !ctx->range_elim) || !expr) return NULL;
 
     // First check if the whole expression has a known native type
-    CheckedTypeKind expr_type = infer_expr_native_type(ctx->type_ctx, expr);
+    CheckedTypeKind expr_type = codegen_infer_native_type(ctx, expr);
     if (expr_type == CHECKED_UNKNOWN) return NULL;
 
     switch (expr->type) {
@@ -56,6 +116,17 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
         }
 
         case EXPR_IDENT: {
+            const char *rng_ctr = codegen_find_range_elim_counter(ctx, expr->as.ident.name);
+            if (rng_ctr) {
+                *out_type = CHECKED_I32;
+                return strdup(rng_ctr);
+            }
+            const RangeElimScalar *rng_s = codegen_find_range_elim_scalar(ctx, expr->as.ident.name);
+            if (rng_s) {
+                *out_type = (CheckedTypeKind)rng_s->scalar_type;
+                return strdup(rng_s->c_var);
+            }
+            if (!ctx->type_ctx) return NULL;
             // Only for unboxed variables - we can use the native name directly
             CheckedTypeKind kind = type_check_get_unboxable(ctx->type_ctx, expr->as.ident.name);
             if (kind != CHECKED_UNKNOWN) {
@@ -67,6 +138,30 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
 
                 *out_type = kind;
                 return codegen_sanitize_ident(expr->as.ident.name);
+            }
+            return NULL;
+        }
+
+        case EXPR_INDEX: {
+            const char *c_ctr = NULL;
+            const RangeElimArray *ra = codegen_find_range_elim_array(
+                ctx, expr->as.index.object, expr->as.index.index, &c_ctr);
+            if (ra && ra->elem_type != CHECKED_UNKNOWN && c_ctr) {
+                const char *field = NULL;
+                switch ((CheckedTypeKind)ra->elem_type) {
+                    case CHECKED_I32: field = "as_i32"; break;
+                    case CHECKED_I64: field = "as_i64"; break;
+                    case CHECKED_F32: field = "as_f32"; break;
+                    case CHECKED_F64: field = "as_f64"; break;
+                    default: break;
+                }
+                if (field) {
+                    size_t len = strlen(ra->c_data_var) + strlen(c_ctr) + strlen(field) + 12;
+                    char *buf = malloc(len);
+                    snprintf(buf, len, "%s[%s].as.%s", ra->c_data_var, c_ctr, field);
+                    *out_type = (CheckedTypeKind)ra->elem_type;
+                    return buf;
+                }
             }
             return NULL;
         }

@@ -1,0 +1,215 @@
+// Parity test for loop range-check elimination and typed-array loop hoisting.
+
+@budget(max_allocs = 0)
+fn sum_i32(arr: array<i32>): i64 {
+    let s: i64 = 0;
+    for (let i = 0; i < arr.length; i++) {
+        s += arr[i];
+    }
+    return s;
+}
+
+@budget(max_allocs = 0)
+fn dot_f64(x: array<f64>, y: array<f64>, n: i32): f64 {
+    let s: f64 = 0.0;
+    for (let i = 0; i < n; i++) {
+        s += x[i] * y[i];
+    }
+    return s;
+}
+
+@budget(max_allocs = 0)
+fn axpy_f64(a: f64, x: array<f64>, y: array<f64>) {
+    for (let i = 0; i < x.length; i++) {
+        y[i] = a * x[i] + y[i];
+    }
+}
+
+@budget(max_allocs = 0)
+fn sum_i64_offset(arr: array<i64>, n: i32): i64 {
+    let s: i64 = 0;
+    for (let i = 2; i < n; i++) {
+        s += arr[i];
+    }
+    return s;
+}
+
+@budget(max_allocs = 0)
+fn sum_f32(arr: array<f32>): f64 {
+    let s: f64 = 0.0;
+    for (let i = 0; i < arr.length; i++) {
+        s += arr[i];
+    }
+    return s;
+}
+
+fn sum_untyped(arr: array): i64 {
+    let s: i64 = 0;
+    for (let i = 0; i < arr.length; i++) {
+        s += arr[i];
+    }
+    return s;
+}
+
+fn overwrite_untyped(arr: array, val) {
+    for (let i = 0; i < arr.length; i++) {
+        arr[i] = val;
+    }
+}
+
+fn count_and_sum_break(arr: array<i32>, limit: i32): string {
+    let s: i64 = 0;
+    let cnt: i32 = 0;
+    for (let i = 0; i < arr.length; i++) {
+        if (arr[i] < 0) {
+            continue;
+        }
+        if (arr[i] > limit) {
+            break;
+        }
+        s += arr[i];
+        cnt++;
+    }
+    return `${s}:${cnt}`;
+}
+
+fn labeled_break_test(arr: array<i32>): i64 {
+    let s: i64 = 0;
+    outer: for (let r = 0; r < 3; r++) {
+        for (let i = 0; i < arr.length; i++) {
+            s += arr[i];
+            if (r == 1 && i == 2) {
+                break outer;
+            }
+        }
+    }
+    return s;
+}
+
+fn sum_with_oob(arr: array<i32>, n: i32): i64 {
+    let s: i64 = 0;
+    for (let i = 0; i < n; i++) {
+        s += arr[i];
+    }
+    return s;
+}
+
+fn sum_string_runes(s: string): i32 {
+    let total: i32 = 0;
+    for (let i = 0; i < s.length; i++) {
+        total += i32(s[i]);
+    }
+    return total;
+}
+
+// 1. Typed i32 sum
+let ai32: array<i32> = [10, 20, 30, 40, 50];
+print(`sum_i32=${sum_i32(ai32)}`);
+
+// 2. Typed f64 dot product
+let fx: array<f64> = [1.5, 2.0, 3.5, 4.0];
+let fy: array<f64> = [2.0, 3.0, 4.0, 5.0];
+print(`dot_f64=${dot_f64(fx, fy, 4)}`);
+
+// 3. Typed f64 AXPY + aliasing (x === y)
+axpy_f64(2.0, fx, fy);
+print(`axpy=${fy[0]},${fy[1]},${fy[2]},${fy[3]}`);
+axpy_f64(2.0, fx, fx);
+print(`axpy_alias=${fx[0]},${fx[1]},${fx[2]},${fx[3]}`);
+
+// 4. Typed i64 non-zero start & empty bounds + f32
+let ai64: array<i64> = [100, 200, 300, 400, 500];
+print(`sum_i64_off=${sum_i64_offset(ai64, 5)}`);
+print(`sum_i64_empty=${sum_i64_offset(ai64, 2)}`);
+print(`sum_i64_zero=${sum_i64_offset(ai64, 0)}`);
+let af32: array<f32> = [1.5, 2.5, 3.0];
+print(`sum_f32=${sum_f32(af32)}`);
+
+// 5. Untyped array sum & refcounted string overwrite
+let u = [1, 2, 3, 4, 5];
+print(`sum_untyped=${sum_untyped(u)}`);
+let strs = ["a" + "1", "b" + "2", "c" + "3"];
+overwrite_untyped(strs, "z" + "9");
+print(`strs=${strs[0]},${strs[1]},${strs[2]}`);
+
+// 6. Typed array passed to untyped-param writer: matching type succeeds, mismatch throws
+let typed_f: array<f64> = [1.0, 2.0, 3.0];
+overwrite_untyped(typed_f, 7.5);
+print(`typed_write=${typed_f[0]},${typed_f[1]},${typed_f[2]},${typeof(typed_f[0])}`);
+let mismatch_threw = false;
+try {
+    overwrite_untyped(typed_f, "bad");
+} catch (e) {
+    mismatch_threw = true;
+}
+print(`mismatch_threw=${mismatch_threw}`);
+
+// 7. Sparse typed array (has_holes = 1) MUST take fallback and fail on null hole
+let sparse: array<i32> = [10];
+sparse[3] = 40;
+let sparse_threw = false;
+try {
+    let bad = sum_i32(sparse);
+    print(`unexpected:${bad}`);
+} catch (e) {
+    sparse_threw = true;
+}
+print(`sparse_threw=${sparse_threw}`);
+
+// 8. Out-of-bounds n > arr.length MUST take fallback and throw
+let oob_threw = false;
+try {
+    let bad = sum_with_oob(ai32, 8);
+    print(`unexpected_oob:${bad}`);
+} catch (e) {
+    oob_threw = true;
+}
+print(`oob_threw=${oob_threw}`);
+
+// 9. Negative start index throws on arr[-1]
+let neg_threw = false;
+try {
+    let acc: i64 = 0;
+    for (let i = -1; i < ai32.length; i++) {
+        acc += ai32[i];
+    }
+    print(`unexpected_neg:${acc}`);
+} catch (e) {
+    neg_threw = true;
+}
+print(`neg_threw=${neg_threw}`);
+
+// 10. break, continue, inc/dec, and labeled break
+let mixed: array<i32> = [3, -5, 7, -1, 100, 99];
+print(`break_cnt=${count_and_sum_break(mixed, 50)}`);
+print(`labeled_break=${labeled_break_test(ai32)}`);
+
+// 11. String indexing hits fallback cleanly (UTF-8 runes)
+print(`rune_sum=${sum_string_runes("ABC")}`);
+
+// 12. Array mutated mid-loop (push)
+let grow = [1, 2, 3];
+let grow_sum: i64 = 0;
+for (let i = 0; i < 3; i++) {
+    grow_sum += grow[i];
+    grow.push(i + 10);
+}
+print(`grow=${grow_sum}:${grow.length}`);
+
+// 13. Integer overflow inside range-eliminated loop still throws
+let ovf_arr: array<i64> = [9223372036854775800, 100];
+let ovf_threw = false;
+try {
+    let acc: i64 = 0;
+    for (let i = 0; i < ovf_arr.length; i++) {
+        acc += ovf_arr[i];
+    }
+    print(`unexpected_ovf:${acc}`);
+} catch (e) {
+    ovf_threw = e.contains("Integer overflow");
+}
+print(`ovf_threw=${ovf_threw}`);
+
+// 14. Empty array
+let empty_i32: array<i32> = [];
+print(`empty=${sum_i32(empty_i32)}`);

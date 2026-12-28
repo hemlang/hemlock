@@ -1125,6 +1125,28 @@ HmlValue hml_builtin_set_stack_limit(HmlClosureEnv *env, HmlValue limit) {
     return hml_set_stack_limit(limit);
 }
 
+// Per-thread allocation counters (zero cross-thread contention)
+__thread uint64_t hml_tls_alloc_count = 0;
+__thread uint64_t hml_tls_alloc_bytes = 0;
+
+HmlValue hml_alloc_count(void) {
+    return hml_val_i64((int64_t)hml_tls_alloc_count);
+}
+
+HmlValue hml_alloc_bytes(void) {
+    return hml_val_i64((int64_t)hml_tls_alloc_bytes);
+}
+
+HmlValue hml_builtin_alloc_count(HmlClosureEnv *env) {
+    (void)env;
+    return hml_alloc_count();
+}
+
+HmlValue hml_builtin_alloc_bytes(HmlClosureEnv *env) {
+    (void)env;
+    return hml_alloc_bytes();
+}
+
 // Function versions for backwards compatibility (macros are faster)
 void hml_call_enter(void) {
     HML_CALL_ENTER();

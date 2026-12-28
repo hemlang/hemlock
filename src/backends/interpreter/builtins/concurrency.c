@@ -133,6 +133,7 @@ static void *task_thread_main(void *arg) {
         }
     }
 
+    uint64_t budget_allocs_before = interp_tls_alloc_count;
     if (!ctx->exception_state.is_throwing) {
         int saved_overflow_wrap = ctx->overflow_wrap;
         ctx->overflow_wrap = fn->overflow_wrap;
@@ -144,6 +145,16 @@ static void *task_thread_main(void *arg) {
     if (ctx->return_state.is_returning) {
         result = ctx->return_state.return_value;
         ctx->return_state.is_returning = 0;
+    }
+
+    if (fn->budget_max_allocs >= 0 && !ctx->exception_state.is_throwing) {
+        uint64_t used_allocs = interp_tls_alloc_count - budget_allocs_before;
+        if (used_allocs > (uint64_t)fn->budget_max_allocs) {
+            VALUE_RELEASE(result);
+            result = val_null();
+            runtime_error(ctx, "Allocation budget exceeded: used %llu allocations (max %lld)",
+                          (unsigned long long)used_allocs, (long long)fn->budget_max_allocs);
+        }
     }
 
     pthread_mutex_lock((pthread_mutex_t *)task->task_mutex);

@@ -12,6 +12,11 @@
 #include <limits.h>
 #include <math.h>
 
+// Per-thread allocation counters for @stdlib/debug alloc_count()/alloc_bytes()
+// and @budget(max_allocs = N) enforcement.
+__thread uint64_t interp_tls_alloc_count = 0;
+__thread uint64_t interp_tls_alloc_bytes = 0;
+
 // ========== PER-THREAD SLAB-BACKED OBJECT & FUNCTION ALLOCATION ==========
 // Objects are allocated together with inline field storage (8 fields = 240 B,
 // fitting directly in the 256 B per-thread slab class) with zero mutex locks
@@ -71,6 +76,7 @@ Function* fn_pool_alloc(void) {
     memset(fn, 0, sizeof(Function));
     fn->ref_count = 1;
     fn->is_pooled = 1;
+    fn->budget_max_allocs = -1;
     return fn;
 }
 
@@ -151,6 +157,7 @@ String* string_new(const char *cstr) {
     }
     memcpy(str->data, cstr, len);
     str->data[len] = '\0';
+    interp_record_alloc(sizeof(String) + (size_t)str->capacity);
     return str;
 }
 
@@ -171,6 +178,7 @@ String* string_copy(String *str) {
         exit(1);
     }
     memcpy(copy->data, str->data, str->length + 1);
+    interp_record_alloc(sizeof(String) + (size_t)copy->capacity);
     return copy;
 }
 
@@ -200,6 +208,7 @@ String* string_concat(String *a, String *b) {
     memcpy(result->data, a->data, a->length);
     memcpy(result->data + a->length, b->data, b->length);
     result->data[new_len] = '\0';
+    interp_record_alloc(sizeof(String) + (size_t)result->capacity);
 
     return result;
 }
@@ -247,6 +256,7 @@ String* string_concat_many(String **strings, int count) {
         offset += strings[i]->length;
     }
     result->data[total_len] = '\0';
+    interp_record_alloc(sizeof(String) + (size_t)result->capacity);
 
     return result;
 }
@@ -272,6 +282,7 @@ Value val_string_take(char *data, int length, int capacity) {
     str->capacity = capacity;
     str->ref_count = 1;  // Start with 1 - caller owns the first reference
     v.as.as_string = str;
+    interp_record_alloc(sizeof(String) + (size_t)capacity);
     return v;
 }
 
@@ -345,6 +356,7 @@ Value val_buffer(int size) {
     buf->parent = NULL;            // Not a view
     atomic_store(&buf->view_count, 0);
     v.as.as_buffer = buf;
+    interp_record_alloc(sizeof(Buffer) + (size_t)(size > 0 ? size : 1));
     return v;
 }
 
@@ -374,6 +386,7 @@ Array* array_new(void) {
         fprintf(stderr, "Runtime error: Memory allocation failed\n");
         exit(1);
     }
+    interp_record_alloc(sizeof(Array) + sizeof(Value) * (size_t)arr->capacity);
     return arr;
 }
 
@@ -882,7 +895,10 @@ Object* object_new(char *type_name, int initial_capacity) {
     // Try pool allocation for anonymous objects with small field counts
     if (!type_name && initial_capacity <= OBJ_POOL_FIELDS_CAP) {
         Object *obj = obj_pool_alloc(initial_capacity);
-        if (obj) return obj;
+        if (obj) {
+            interp_record_alloc(sizeof(Object));
+            return obj;
+        }
     }
 
     Object *obj = malloc(sizeof(Object));
@@ -915,6 +931,7 @@ Object* object_new(char *type_name, int initial_capacity) {
     obj->is_pooled = 0;
     obj->shape = NULL;
 
+    interp_record_alloc(sizeof(Object) + sizeof(FieldEntry) * (size_t)initial_capacity);
     return obj;
 }
 

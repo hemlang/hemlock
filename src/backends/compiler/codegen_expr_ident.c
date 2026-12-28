@@ -604,6 +604,10 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_set_stack_limit, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__get_stack_limit") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_get_stack_limit, 0, 0, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__alloc_count") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_alloc_count, 0, 0, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__alloc_bytes") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_alloc_bytes, 0, 0, 0);", result);
     // FFI builtins
     } else if (strcmp(expr->as.ident.name, "__callback") == 0) {
         // 3 params (fn, param_types, optional return_type), 2 required -
@@ -744,6 +748,22 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
 
 handle_variable:
     {
+        // Range-eliminated loop counters and hoisted scalar parameters
+        {
+            const char *rng_ctr = codegen_find_range_elim_counter(ctx, expr->as.ident.name);
+            if (rng_ctr) {
+                codegen_writeln(ctx, "HmlValue %s = hml_val_i32(%s);", result, rng_ctr);
+                return result;
+            }
+            const RangeElimScalar *rng_s = codegen_find_range_elim_scalar(ctx, expr->as.ident.name);
+            if (rng_s) {
+                const char *box_func = checked_type_to_box_func((CheckedTypeKind)rng_s->scalar_type);
+                if (box_func) {
+                    codegen_writeln(ctx, "HmlValue %s = %s(%s);", result, box_func, rng_s->c_var);
+                    return result;
+                }
+            }
+        }
         // OPTIMIZATION: Check if this is an unboxed variable (loop counter, accumulator, or typed var)
         // If so, convert the native C type back to HmlValue
         // IMPORTANT: Skip this for function parameters - they are always HmlValue

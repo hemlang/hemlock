@@ -756,6 +756,8 @@ static HmlValue json_parse_array(HmlJSONParser *p) {
         arr->ref_count = 1;
         arr->element_type = HML_VAL_NULL;
         atomic_store(&arr->freed, 0);
+        arr->has_holes = 0;
+        hml_record_alloc(sizeof(HmlArray));
         HmlValue result;
         result.type = HML_VAL_ARRAY;
         result.as.as_array = arr;
@@ -869,6 +871,8 @@ static HmlValue json_parse_array(HmlJSONParser *p) {
     arr->ref_count = 1;
     arr->element_type = HML_VAL_NULL;
     atomic_store(&arr->freed, 0);
+    arr->has_holes = 0;
+    hml_record_alloc(sizeof(HmlArray) + (size_t)capacity * sizeof(HmlValue));
 
     HmlValue result;
     result.type = HML_VAL_ARRAY;

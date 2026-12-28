@@ -305,6 +305,7 @@ Value builtin_apply(Value *args, int num_args, ExecutionContext *ctx) {
 
         // Execute function body
         ctx->return_state.is_returning = 0;
+        uint64_t budget_allocs_before = interp_tls_alloc_count;
         // Skip the body if binding a typed parameter threw
         if (!ctx->exception_state.is_throwing) {
             int saved_overflow_wrap = ctx->overflow_wrap;
@@ -316,6 +317,16 @@ Value builtin_apply(Value *args, int num_args, ExecutionContext *ctx) {
         // Get return value
         result = ctx->return_state.is_returning ? ctx->return_state.return_value : val_null();
         ctx->return_state.is_returning = 0;
+
+        if (fn->budget_max_allocs >= 0 && !ctx->exception_state.is_throwing) {
+            uint64_t used_allocs = interp_tls_alloc_count - budget_allocs_before;
+            if (used_allocs > (uint64_t)fn->budget_max_allocs) {
+                VALUE_RELEASE(result);
+                result = val_null();
+                runtime_error(ctx, "Allocation budget exceeded: used %llu allocations (max %lld)",
+                              (unsigned long long)used_allocs, (long long)fn->budget_max_allocs);
+            }
+        }
 
         // Clean up
         env_release(call_env);

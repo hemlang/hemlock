@@ -85,8 +85,17 @@ typedef struct {
     int *func_param_is_ref;   // Saved ctx->func_param_is_ref
     const char *func_rest_param; // Saved ctx->func_rest_param
     int function_has_try;     // Saved ctx->function_has_try
+    int64_t budget_max_allocs; // Saved ctx->budget_max_allocs
+    RangeElimScope *range_elim; // Saved ctx->range_elim
     int overflow_wrap;        // Saved ctx->overflow_wrap
 } FuncGenState;
+
+// Emit @budget(max_allocs = N) check before function return (no-op when inactive).
+// If ret_var_to_release is non-NULL, releases that lvalue before throwing.
+void codegen_emit_budget_check(CodegenContext *ctx, const char *ret_var_to_release);
+
+// Native expression emitter (defined in codegen_expr_binary.c)
+char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_type);
 
 // Recursively check whether a statement tree contains a try statement
 // (skips nested function bodies - they get their own scan).

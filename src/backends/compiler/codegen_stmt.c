@@ -5,6 +5,7 @@
  */
 
 #include "codegen_internal.h"
+#include "frontend/annotations.h"
 
 // ========== STATEMENT CODE GENERATION ==========
 
@@ -402,6 +403,599 @@ done:
     return 0;
 }
 
+// ========== RANGE-CHECK ELIMINATION & TYPED-ARRAY LOOP HOISTING ==========
+
+#define RANGE_ELIM_MAX_MUTATED 64
+
+typedef enum {
+    RANGE_BOUND_NONE = 0,
+    RANGE_BOUND_ARR_LEN,
+    RANGE_BOUND_IDENT,
+    RANGE_BOUND_CONST
+} RangeBoundKind;
+
+typedef struct {
+    const char *counter_name;
+    int32_t init_val;
+    RangeBoundKind bound_kind;
+    const char *bound_ident;    // For ARR_LEN (array name) or IDENT (var name)
+    int32_t bound_const;        // For CONST
+    const char *arrays[HML_MAX_RANGE_ELIM_ARRAYS];
+    int num_arrays;
+    const char *scalars[HML_MAX_RANGE_ELIM_SCALARS];
+    int num_scalars;
+    const char *mutated[RANGE_ELIM_MAX_MUTATED];
+    int num_mutated;
+    const char *declared_in_body[RANGE_ELIM_MAX_MUTATED];
+    int num_declared_in_body;
+    int has_early_exit;         // 1 if body has return/throw/labeled break/continue
+} RangeElimPlan;
+
+static int range_elim_name_in_list(const char **list, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(list[i], name) == 0) return 1;
+    }
+    return 0;
+}
+
+static int range_elim_add_mutated(RangeElimPlan *plan, const char *name) {
+    if (!name) return 1;
+    if (range_elim_name_in_list(plan->mutated, plan->num_mutated, name)) return 1;
+    if (plan->num_mutated >= RANGE_ELIM_MAX_MUTATED) return 0;
+    plan->mutated[plan->num_mutated++] = name;
+    return 1;
+}
+
+static int range_elim_add_declared(RangeElimPlan *plan, const char *name) {
+    if (!name) return 1;
+    if (range_elim_name_in_list(plan->declared_in_body, plan->num_declared_in_body, name)) return 1;
+    if (plan->num_declared_in_body >= RANGE_ELIM_MAX_MUTATED) return 0;
+    plan->declared_in_body[plan->num_declared_in_body++] = name;
+    return 1;
+}
+
+static int range_elim_add_array(RangeElimPlan *plan, const char *name) {
+    if (!name) return 0;
+    if (range_elim_name_in_list(plan->arrays, plan->num_arrays, name)) return 1;
+    if (plan->num_arrays >= HML_MAX_RANGE_ELIM_ARRAYS) return 0;
+    plan->arrays[plan->num_arrays++] = name;
+    return 1;
+}
+
+static void range_elim_add_scalar(RangeElimPlan *plan, const char *name) {
+    if (!name) return;
+    if (range_elim_name_in_list(plan->scalars, plan->num_scalars, name)) return;
+    if (plan->num_scalars >= HML_MAX_RANGE_ELIM_SCALARS) return;
+    plan->scalars[plan->num_scalars++] = name;
+}
+
+// Resolve a Hemlock variable name to a plain C HmlValue identifier (no pointer
+// dereference, no closure env lookup, no unboxed scalar). Returns 1 on success.
+static int range_elim_resolve_hml_var(CodegenContext *ctx, const char *name,
+                                      char *out_buf, size_t buf_size) {
+    if (!name || !out_buf || buf_size == 0) return 0;
+    if (codegen_is_ref_param(ctx, name)) return 0;
+    if (codegen_current_closure_env_index(ctx, name) >= 0) return 0;
+    if (codegen_captured_var_env_index(ctx, name) >= 0) return 0;
+    if (codegen_find_range_elim_counter(ctx, name)) return 0;
+
+    if (codegen_is_shadow(ctx, name) ||
+        (codegen_is_local(ctx, name) &&
+         (ctx->current_module || ctx->in_function || !codegen_is_main_var(ctx, name)))) {
+        // Must be a boxed HmlValue (params are always boxed; unboxed locals are not)
+        if (!codegen_is_func_param(ctx, name) && ctx->type_ctx &&
+            type_check_get_unboxable(ctx->type_ctx, name) != CHECKED_UNKNOWN) {
+            return 0;
+        }
+        char *safe = codegen_sanitize_ident(name);
+        snprintf(out_buf, buf_size, "%s", safe);
+        free(safe);
+        return 1;
+    }
+
+    if (!ctx->current_module && codegen_is_main_var(ctx, name) &&
+        !codegen_find_main_import(ctx, name)) {
+        // Skip if shadowed by an active while-loop unboxed main shadow
+        for (int i = 0; i < ctx->num_unboxed_shadows; i++) {
+            if (strcmp(ctx->unboxed_shadow_names[i], name) == 0) return 0;
+        }
+        snprintf(out_buf, buf_size, "_main_%s", name);
+        return 1;
+    }
+
+    return 0;
+}
+
+static int range_elim_scan_stmt(CodegenContext *ctx, Stmt *stmt, RangeElimPlan *plan);
+
+static int range_elim_scan_expr(CodegenContext *ctx, Expr *expr, RangeElimPlan *plan) {
+    if (!expr) return 1;
+    switch (expr->type) {
+        case EXPR_NUMBER:
+        case EXPR_BOOL:
+        case EXPR_STRING:
+        case EXPR_RUNE:
+        case EXPR_NULL:
+            return 1;
+
+        case EXPR_IDENT:
+            if (codegen_is_func_param(ctx, expr->as.ident.name) &&
+                !codegen_is_ref_param(ctx, expr->as.ident.name) &&
+                codegen_get_local_param_scalar_type(ctx, expr->as.ident.name) != CHECKED_UNKNOWN) {
+                range_elim_add_scalar(plan, expr->as.ident.name);
+            }
+            return 1;
+
+        case EXPR_BINARY:
+            return range_elim_scan_expr(ctx, expr->as.binary.left, plan) &&
+                   range_elim_scan_expr(ctx, expr->as.binary.right, plan);
+
+        case EXPR_UNARY:
+            return range_elim_scan_expr(ctx, expr->as.unary.operand, plan);
+
+        case EXPR_TERNARY:
+            return range_elim_scan_expr(ctx, expr->as.ternary.condition, plan) &&
+                   range_elim_scan_expr(ctx, expr->as.ternary.true_expr, plan) &&
+                   range_elim_scan_expr(ctx, expr->as.ternary.false_expr, plan);
+
+        case EXPR_ASSIGN:
+            if (!range_elim_add_mutated(plan, expr->as.assign.name)) return 0;
+            return range_elim_scan_expr(ctx, expr->as.assign.value, plan);
+
+        case EXPR_PREFIX_INC:
+        case EXPR_PREFIX_DEC: {
+            Expr *op = (expr->type == EXPR_PREFIX_INC) ? expr->as.prefix_inc.operand : expr->as.prefix_dec.operand;
+            if (!op || op->type != EXPR_IDENT) return 0;
+            // Mark in both mutated and declared_in_body so inc/dec targets are not accumulator-hoisted
+            return range_elim_add_mutated(plan, op->as.ident.name) &&
+                   range_elim_add_declared(plan, op->as.ident.name);
+        }
+
+        case EXPR_POSTFIX_INC:
+        case EXPR_POSTFIX_DEC: {
+            Expr *op = (expr->type == EXPR_POSTFIX_INC) ? expr->as.postfix_inc.operand : expr->as.postfix_dec.operand;
+            if (!op || op->type != EXPR_IDENT) return 0;
+            return range_elim_add_mutated(plan, op->as.ident.name) &&
+                   range_elim_add_declared(plan, op->as.ident.name);
+        }
+
+        case EXPR_GET_PROPERTY:
+            return range_elim_scan_expr(ctx, expr->as.get_property.object, plan);
+
+        case EXPR_INDEX:
+            if (expr->as.index.object && expr->as.index.object->type == EXPR_IDENT &&
+                expr->as.index.index && expr->as.index.index->type == EXPR_IDENT &&
+                strcmp(expr->as.index.index->as.ident.name, plan->counter_name) == 0) {
+                if (!range_elim_add_array(plan, expr->as.index.object->as.ident.name)) return 0;
+                return 1;
+            }
+            return range_elim_scan_expr(ctx, expr->as.index.object, plan) &&
+                   range_elim_scan_expr(ctx, expr->as.index.index, plan);
+
+        case EXPR_INDEX_ASSIGN:
+            // Only allow in-bounds writes arr[counter] = val; any other index
+            // assignment could target an aliased array out-of-bounds and grow
+            // (realloc) its elements buffer or insert sparse holes.
+            if (!expr->as.index_assign.object || expr->as.index_assign.object->type != EXPR_IDENT ||
+                !expr->as.index_assign.index || expr->as.index_assign.index->type != EXPR_IDENT ||
+                strcmp(expr->as.index_assign.index->as.ident.name, plan->counter_name) != 0) {
+                return 0;
+            }
+            if (!range_elim_add_array(plan, expr->as.index_assign.object->as.ident.name)) return 0;
+            return range_elim_scan_expr(ctx, expr->as.index_assign.value, plan);
+
+        case EXPR_NULL_COALESCE:
+            return range_elim_scan_expr(ctx, expr->as.null_coalesce.left, plan) &&
+                   range_elim_scan_expr(ctx, expr->as.null_coalesce.right, plan);
+
+        // Any call, closure, await, property write, or allocation/complex expr
+        // could mutate or alias arrays or escape state — bail cleanly to fallback.
+        default:
+            return 0;
+    }
+}
+
+static int range_elim_scan_stmt(CodegenContext *ctx, Stmt *stmt, RangeElimPlan *plan) {
+    if (!stmt) return 1;
+    switch (stmt->type) {
+        case STMT_BLOCK:
+            for (int i = 0; i < stmt->as.block.count; i++) {
+                if (!range_elim_scan_stmt(ctx, stmt->as.block.statements[i], plan)) return 0;
+            }
+            return 1;
+
+        case STMT_EXPR:
+            return range_elim_scan_expr(ctx, stmt->as.expr, plan);
+
+        case STMT_LET:
+            if (!range_elim_add_mutated(plan, stmt->as.let.name)) return 0;
+            if (!range_elim_add_declared(plan, stmt->as.let.name)) return 0;
+            return range_elim_scan_expr(ctx, stmt->as.let.value, plan);
+
+        case STMT_CONST:
+            if (!range_elim_add_mutated(plan, stmt->as.const_stmt.name)) return 0;
+            if (!range_elim_add_declared(plan, stmt->as.const_stmt.name)) return 0;
+            return range_elim_scan_expr(ctx, stmt->as.const_stmt.value, plan);
+
+        case STMT_IF:
+            return range_elim_scan_expr(ctx, stmt->as.if_stmt.condition, plan) &&
+                   range_elim_scan_stmt(ctx, stmt->as.if_stmt.then_branch, plan) &&
+                   range_elim_scan_stmt(ctx, stmt->as.if_stmt.else_branch, plan);
+
+        case STMT_WHILE:
+            return range_elim_scan_expr(ctx, stmt->as.while_stmt.condition, plan) &&
+                   range_elim_scan_stmt(ctx, stmt->as.while_stmt.body, plan);
+
+        case STMT_LOOP:
+            return range_elim_scan_stmt(ctx, stmt->as.loop_stmt.body, plan);
+
+        case STMT_FOR:
+            return range_elim_scan_stmt(ctx, stmt->as.for_loop.initializer, plan) &&
+                   range_elim_scan_expr(ctx, stmt->as.for_loop.condition, plan) &&
+                   range_elim_scan_expr(ctx, stmt->as.for_loop.increment, plan) &&
+                   range_elim_scan_stmt(ctx, stmt->as.for_loop.body, plan);
+
+        case STMT_RETURN:
+            plan->has_early_exit = 1;
+            return range_elim_scan_expr(ctx, stmt->as.return_stmt.value, plan);
+
+        case STMT_THROW:
+            plan->has_early_exit = 1;
+            return range_elim_scan_expr(ctx, stmt->as.throw_stmt.value, plan);
+
+        case STMT_BREAK:
+            if (stmt->as.break_stmt.label != NULL) plan->has_early_exit = 1;
+            return 1;
+
+        case STMT_CONTINUE:
+            if (stmt->as.continue_stmt.label != NULL) plan->has_early_exit = 1;
+            return 1;
+
+        default:
+            return 0;
+    }
+}
+
+static int range_elim_is_unit_inc(Expr *inc, const char *counter_name) {
+    if (!inc || !counter_name) return 0;
+    if (inc->type == EXPR_POSTFIX_INC && inc->as.postfix_inc.operand &&
+        inc->as.postfix_inc.operand->type == EXPR_IDENT &&
+        strcmp(inc->as.postfix_inc.operand->as.ident.name, counter_name) == 0) {
+        return 1;
+    }
+    if (inc->type == EXPR_PREFIX_INC && inc->as.prefix_inc.operand &&
+        inc->as.prefix_inc.operand->type == EXPR_IDENT &&
+        strcmp(inc->as.prefix_inc.operand->as.ident.name, counter_name) == 0) {
+        return 1;
+    }
+    if (inc->type == EXPR_ASSIGN &&
+        strcmp(inc->as.assign.name, counter_name) == 0 &&
+        inc->as.assign.value && inc->as.assign.value->type == EXPR_BINARY &&
+        inc->as.assign.value->as.binary.op == OP_ADD) {
+        Expr *l = inc->as.assign.value->as.binary.left;
+        Expr *r = inc->as.assign.value->as.binary.right;
+        if (l && r && l->type == EXPR_IDENT && strcmp(l->as.ident.name, counter_name) == 0 &&
+            r->type == EXPR_NUMBER && !r->as.number.is_float && !r->as.number.is_u64 &&
+            r->as.number.int_value == 1) {
+            return 1;
+        }
+        if (l && r && r->type == EXPR_IDENT && strcmp(r->as.ident.name, counter_name) == 0 &&
+            l->type == EXPR_NUMBER && !l->as.number.is_float && !l->as.number.is_u64 &&
+            l->as.number.int_value == 1) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char *range_elim_hml_val_tag(CheckedTypeKind kind) {
+    switch (kind) {
+        case CHECKED_I32: return "HML_VAL_I32";
+        case CHECKED_I64: return "HML_VAL_I64";
+        case CHECKED_F32: return "HML_VAL_F32";
+        case CHECKED_F64: return "HML_VAL_F64";
+        default:          return NULL;
+    }
+}
+
+static const char *range_elim_as_field(CheckedTypeKind kind) {
+    switch (kind) {
+        case CHECKED_I32: return "as_i32";
+        case CHECKED_I64: return "as_i64";
+        case CHECKED_F32: return "as_f32";
+        case CHECKED_F64: return "as_f64";
+        default:          return NULL;
+    }
+}
+
+// Attempt to emit a guarded, range-check-eliminated fast path for a canonical
+// `for (let i = <const>=0; i < <bound>; i++)` loop.
+// Returns 1 if the fast path was emitted and an open `} else {` block was left
+// for the caller to emit the normal fallback loop and close `} }`.
+// Returns 0 if the loop is ineligible (nothing emitted).
+static int try_emit_range_elim_for_loop(CodegenContext *ctx, Stmt *stmt,
+                                        Annotation **for_ann, int for_ann_count) {
+    if (!ctx->optimize || stmt->as.for_loop.label != NULL) return 0;
+
+    // Limit versioning nesting depth to avoid exponential code growth
+    int depth = 0;
+    for (RangeElimScope *s = ctx->range_elim; s; s = s->parent) depth++;
+    if (depth >= 2) return 0;
+
+    // 1. Check initializer: `let i [: i32] = <non-negative int32 const>`
+    Stmt *init = stmt->as.for_loop.initializer;
+    if (!init || init->type != STMT_LET || !init->as.let.value) return 0;
+    if (init->as.let.type_annotation && init->as.let.type_annotation->kind != TYPE_I32) return 0;
+    Expr *init_expr = init->as.let.value;
+    if (init_expr->type != EXPR_NUMBER || init_expr->as.number.is_float || init_expr->as.number.is_u64) return 0;
+    if (init_expr->as.number.int_value < 0 || init_expr->as.number.int_value > INT32_MAX) return 0;
+
+    RangeElimPlan plan;
+    memset(&plan, 0, sizeof(plan));
+    plan.counter_name = init->as.let.name;
+    plan.init_val = (int32_t)init_expr->as.number.int_value;
+
+    // 2. Check condition: `i < bound`
+    Expr *cond = stmt->as.for_loop.condition;
+    if (!cond || cond->type != EXPR_BINARY || cond->as.binary.op != OP_LESS) return 0;
+    if (!cond->as.binary.left || cond->as.binary.left->type != EXPR_IDENT ||
+        strcmp(cond->as.binary.left->as.ident.name, plan.counter_name) != 0) return 0;
+    Expr *bound = cond->as.binary.right;
+    if (!bound) return 0;
+
+    char bound_c_var[CODEGEN_MANGLED_NAME_SIZE + 16];
+    int bound_is_unboxed = 0;
+    if (bound->type == EXPR_GET_PROPERTY &&
+        bound->as.get_property.property &&
+        strcmp(bound->as.get_property.property, "length") == 0 &&
+        bound->as.get_property.object &&
+        bound->as.get_property.object->type == EXPR_IDENT) {
+        if (!range_elim_resolve_hml_var(ctx, bound->as.get_property.object->as.ident.name,
+                                        bound_c_var, sizeof(bound_c_var))) {
+            return 0;
+        }
+        plan.bound_kind = RANGE_BOUND_ARR_LEN;
+        plan.bound_ident = bound->as.get_property.object->as.ident.name;
+    } else if (bound->type == EXPR_IDENT) {
+        const char *bname = bound->as.ident.name;
+        if (ctx->type_ctx && !codegen_is_func_param(ctx, bname) &&
+            codegen_is_local(ctx, bname)) {
+            CheckedTypeKind bt = type_check_get_unboxable(ctx->type_ctx, bname);
+            if (bt == CHECKED_I32 || bt == CHECKED_I64) {
+                char *safe = codegen_sanitize_ident(bname);
+                snprintf(bound_c_var, sizeof(bound_c_var), "%s", safe);
+                free(safe);
+                bound_is_unboxed = 1;
+            }
+        }
+        if (!bound_is_unboxed &&
+            !range_elim_resolve_hml_var(ctx, bname, bound_c_var, sizeof(bound_c_var))) {
+            return 0;
+        }
+        plan.bound_kind = RANGE_BOUND_IDENT;
+        plan.bound_ident = bname;
+    } else if (bound->type == EXPR_NUMBER && !bound->as.number.is_float && !bound->as.number.is_u64 &&
+               bound->as.number.int_value >= 0 && bound->as.number.int_value <= INT32_MAX) {
+        plan.bound_kind = RANGE_BOUND_CONST;
+        plan.bound_const = (int32_t)bound->as.number.int_value;
+    } else {
+        return 0;
+    }
+
+    // 3. Check unit increment (`i++`, `++i`, `i += 1`, `i = i + 1`)
+    if (!range_elim_is_unit_inc(stmt->as.for_loop.increment, plan.counter_name)) return 0;
+
+    // 4. Scan body for soundness and collect array/scalar candidates
+    if (!range_elim_scan_stmt(ctx, stmt->as.for_loop.body, &plan)) return 0;
+    if (plan.num_arrays == 0) return 0;
+    if (range_elim_name_in_list(plan.mutated, plan.num_mutated, plan.counter_name)) return 0;
+    if (plan.bound_ident && range_elim_name_in_list(plan.mutated, plan.num_mutated, plan.bound_ident)) return 0;
+
+    // Verify every candidate array is non-mutated and resolves to a plain HmlValue var
+    char arr_c_vars[HML_MAX_RANGE_ELIM_ARRAYS][CODEGEN_MANGLED_NAME_SIZE + 16];
+    int arr_elem_types[HML_MAX_RANGE_ELIM_ARRAYS];
+    for (int k = 0; k < plan.num_arrays; k++) {
+        const char *aname = plan.arrays[k];
+        if (range_elim_name_in_list(plan.mutated, plan.num_mutated, aname)) return 0;
+        if (!range_elim_resolve_hml_var(ctx, aname, arr_c_vars[k], sizeof(arr_c_vars[k]))) return 0;
+        int et = CHECKED_UNKNOWN;
+        if (codegen_is_local(ctx, aname)) {
+            et = codegen_get_local_array_elem_type(ctx, aname);
+        } else if (!ctx->current_module && codegen_is_main_var(ctx, aname)) {
+            et = codegen_get_main_array_elem_type(ctx, aname);
+        }
+        arr_elem_types[k] = et;
+    }
+
+    // Filter hoisted scalar parameters (drop any mutated or unresolvable)
+    const char *scalar_names[HML_MAX_RANGE_ELIM_SCALARS];
+    char scalar_c_vars[HML_MAX_RANGE_ELIM_SCALARS][CODEGEN_MANGLED_NAME_SIZE + 16];
+    int scalar_types[HML_MAX_RANGE_ELIM_SCALARS];
+    int scalar_is_mutable[HML_MAX_RANGE_ELIM_SCALARS];
+    int num_hoisted_scalars = 0;
+    for (int k = 0; k < plan.num_scalars; k++) {
+        const char *sname = plan.scalars[k];
+        if (strcmp(sname, plan.counter_name) == 0) continue;
+        if (range_elim_name_in_list(plan.mutated, plan.num_mutated, sname)) continue;
+        if (range_elim_name_in_list(plan.arrays, plan.num_arrays, sname)) continue;
+        if (!range_elim_resolve_hml_var(ctx, sname, scalar_c_vars[num_hoisted_scalars],
+                                        sizeof(scalar_c_vars[num_hoisted_scalars]))) continue;
+        int st = codegen_get_local_param_scalar_type(ctx, sname);
+        if (st == CHECKED_UNKNOWN) continue;
+        scalar_names[num_hoisted_scalars] = sname;
+        scalar_types[num_hoisted_scalars] = st;
+        scalar_is_mutable[num_hoisted_scalars] = 0;
+        num_hoisted_scalars++;
+    }
+
+    // Also hoist outer boxed local typed accumulators (e.g. `let s: f64 = 0.0;`)
+    // when the loop has no early return/throw/labeled jump and enclosing function
+    // has no try block (so register state never diverges from an enclosing catch).
+    if (!plan.has_early_exit && !ctx->function_has_try && !ctx->range_elim) {
+        for (int k = 0; k < plan.num_mutated && num_hoisted_scalars < HML_MAX_RANGE_ELIM_SCALARS; k++) {
+            const char *mname = plan.mutated[k];
+            if (strcmp(mname, plan.counter_name) == 0) continue;
+            if (range_elim_name_in_list(plan.declared_in_body, plan.num_declared_in_body, mname)) continue;
+            if (range_elim_name_in_list(plan.arrays, plan.num_arrays, mname)) continue;
+            if (!codegen_is_local(ctx, mname) || codegen_is_func_param(ctx, mname)) continue;
+            if (codegen_is_const(ctx, mname)) continue;
+            const char *annot = codegen_get_local_annot(ctx, mname);
+            if (!annot) continue;
+            int st = CHECKED_UNKNOWN;
+            if (strcmp(annot, "HML_VAL_I32") == 0) st = CHECKED_I32;
+            else if (strcmp(annot, "HML_VAL_I64") == 0) st = CHECKED_I64;
+            else if (strcmp(annot, "HML_VAL_F32") == 0) st = CHECKED_F32;
+            else if (strcmp(annot, "HML_VAL_F64") == 0) st = CHECKED_F64;
+            if (st == CHECKED_UNKNOWN) continue;
+            if (!range_elim_resolve_hml_var(ctx, mname, scalar_c_vars[num_hoisted_scalars],
+                                            sizeof(scalar_c_vars[num_hoisted_scalars]))) continue;
+            scalar_names[num_hoisted_scalars] = mname;
+            scalar_types[num_hoisted_scalars] = st;
+            scalar_is_mutable[num_hoisted_scalars] = 1;
+            num_hoisted_scalars++;
+        }
+    }
+
+    // 5. Emit versioned fast path + open `else {` for fallback
+    char *bound_var = codegen_temp(ctx);
+    char *ok_var = codegen_temp(ctx);
+    char *end_var = codegen_temp(ctx);
+    char *ctr_var = codegen_temp(ctx);
+
+    codegen_writeln(ctx, "{");
+    codegen_indent_inc(ctx);
+    codegen_writeln(ctx, "int64_t %s = 0;", bound_var);
+    if (plan.bound_kind == RANGE_BOUND_ARR_LEN) {
+        codegen_writeln(ctx, "int %s = (%s.type == HML_VAL_ARRAY && !atomic_load_explicit(&%s.as.as_array->freed, memory_order_relaxed));",
+                        ok_var, bound_c_var, bound_c_var);
+        codegen_writeln(ctx, "if (%s) %s = (int64_t)%s.as.as_array->length;", ok_var, bound_var, bound_c_var);
+    } else if (plan.bound_kind == RANGE_BOUND_IDENT) {
+        if (bound_is_unboxed) {
+            codegen_writeln(ctx, "%s = (int64_t)%s;", bound_var, bound_c_var);
+            codegen_writeln(ctx, "int %s = 1;", ok_var);
+        } else {
+            codegen_writeln(ctx, "int %s = (%s.type == HML_VAL_I32 ? ((%s = (int64_t)%s.as.as_i32), 1) : (%s.type == HML_VAL_I64 ? ((%s = %s.as.as_i64), 1) : 0));",
+                            ok_var, bound_c_var, bound_var, bound_c_var, bound_c_var, bound_var, bound_c_var);
+        }
+    } else {
+        codegen_writeln(ctx, "%s = %d;", bound_var, plan.bound_const);
+        codegen_writeln(ctx, "int %s = 1;", ok_var);
+    }
+
+    // Emit pre-loop guard proving 0 <= i < bound <= arr_k->length, !freed,
+    // and (for typed arrays) element_type == T && !has_holes.
+    codegen_indent(ctx);
+    codegen_write(ctx, "if (HML_LIKELY(%s && %s >= 0 && %s <= INT32_MAX", ok_var, bound_var, bound_var);
+    for (int k = 0; k < plan.num_arrays; k++) {
+        codegen_write(ctx, " && %s.type == HML_VAL_ARRAY && !atomic_load_explicit(&%s.as.as_array->freed, memory_order_relaxed) && %s <= (int64_t)%s.as.as_array->length",
+                      arr_c_vars[k], arr_c_vars[k], bound_var, arr_c_vars[k]);
+        if (arr_elem_types[k] != CHECKED_UNKNOWN) {
+            const char *tag = range_elim_hml_val_tag((CheckedTypeKind)arr_elem_types[k]);
+            if (tag) {
+                codegen_write(ctx, " && %s.as.as_array->element_type == %s && !%s.as.as_array->has_holes",
+                              arr_c_vars[k], tag, arr_c_vars[k]);
+            }
+        }
+    }
+    for (int k = 0; k < num_hoisted_scalars; k++) {
+        const char *tag = range_elim_hml_val_tag((CheckedTypeKind)scalar_types[k]);
+        if (tag) {
+            codegen_write(ctx, " && %s.type == %s", scalar_c_vars[k], tag);
+        }
+    }
+    codegen_write(ctx, ")) {\n");
+    codegen_indent_inc(ctx);
+
+    // Populate stack-allocated RangeElimScope and emit hoisted pointers/scalars
+    RangeElimScope scope;
+    memset(&scope, 0, sizeof(scope));
+    scope.counter_name = (char *)plan.counter_name;
+    scope.c_counter_var = ctr_var;
+    scope.num_arrays = plan.num_arrays;
+    scope.num_scalars = num_hoisted_scalars;
+    scope.parent = ctx->range_elim;
+
+    for (int k = 0; k < plan.num_arrays; k++) {
+        char *c_arr = codegen_temp(ctx);
+        char *c_data = codegen_temp(ctx);
+        scope.arrays[k].arr_name = (char *)plan.arrays[k];
+        scope.arrays[k].c_arr_var = c_arr;
+        scope.arrays[k].c_data_var = c_data;
+        scope.arrays[k].elem_type = arr_elem_types[k];
+        codegen_writeln(ctx, "HmlArray *%s = %s.as.as_array;", c_arr, arr_c_vars[k]);
+        codegen_writeln(ctx, "HmlValue *%s = %s->elements;", c_data, c_arr);
+    }
+
+    for (int k = 0; k < num_hoisted_scalars; k++) {
+        char *c_s = codegen_temp(ctx);
+        const char *ctype = checked_type_to_c_type((CheckedTypeKind)scalar_types[k]);
+        const char *field = range_elim_as_field((CheckedTypeKind)scalar_types[k]);
+        scope.scalars[k].var_name = (char *)scalar_names[k];
+        scope.scalars[k].c_var = c_s;
+        scope.scalars[k].scalar_type = scalar_types[k];
+        scope.scalars[k].is_mutable = scalar_is_mutable[k];
+        codegen_writeln(ctx, "%s %s = %s.as.%s;", ctype, c_s, scalar_c_vars[k], field);
+    }
+
+    codegen_writeln(ctx, "int32_t %s = (int32_t)%s;", end_var, bound_var);
+
+    // Push RangeElimScope and emit fast native loop
+    ctx->range_elim = &scope;
+    int rng_locals_start = ctx->num_locals;
+    codegen_push_scope(ctx);
+    char *rng_continue_label = codegen_label(ctx);
+    codegen_push_for_continue(ctx, rng_continue_label);
+    codegen_emit_loop_pragmas(ctx, for_ann, for_ann_count);
+    codegen_writeln(ctx, "for (int32_t %s = %d; %s < %s; %s++) {",
+                    ctr_var, plan.init_val, ctr_var, end_var, ctr_var);
+    codegen_indent_inc(ctx);
+    codegen_push_loop_body(ctx);
+    codegen_stmt(ctx, stmt->as.for_loop.body);
+    codegen_pop_loop_body(ctx);
+    codegen_writeln(ctx, "%s:;", rng_continue_label);
+    codegen_release_locals_range(ctx, rng_locals_start, ctx->num_locals);
+    codegen_indent_dec(ctx);
+    codegen_writeln(ctx, "}");
+
+    // Write back any hoisted mutable accumulators to their boxed HmlValue slots
+    for (int k = 0; k < num_hoisted_scalars; k++) {
+        if (scalar_is_mutable[k]) {
+            const char *box_fn = checked_type_to_box_func((CheckedTypeKind)scalar_types[k]);
+            if (box_fn) {
+                codegen_writeln(ctx, "%s = %s(%s);", scalar_c_vars[k], box_fn, scope.scalars[k].c_var);
+            }
+        }
+    }
+
+    // Clean up fast-loop tracking state before fallback branch
+    for (int i = rng_locals_start; i < ctx->num_locals; i++) {
+        free(ctx->local_vars[i]);
+        ctx->local_vars[i] = NULL;
+    }
+    ctx->num_locals = rng_locals_start;
+    codegen_pop_scope(ctx);
+    codegen_pop_for_continue(ctx);
+    ctx->range_elim = scope.parent;
+
+    for (int k = 0; k < scope.num_arrays; k++) {
+        free(scope.arrays[k].c_arr_var);
+        free(scope.arrays[k].c_data_var);
+    }
+    for (int k = 0; k < scope.num_scalars; k++) {
+        free(scope.scalars[k].c_var);
+    }
+    free(rng_continue_label);
+    free(bound_var);
+    free(ok_var);
+    free(end_var);
+    free(ctr_var);
+
+    codegen_indent_dec(ctx);
+    codegen_writeln(ctx, "} else {");
+    codegen_indent_inc(ctx);
+    return 1;
+}
+
 void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
     // Function bodies already have a capture scan. At top level, scan just
     // the outermost lexical block/loop and discard its names on exit.
@@ -441,6 +1035,14 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 const char *annot_hml_type = codegen_annot_primitive_name(stmt->as.let.type_annotation);
                 if (annot_hml_type) {
                     codegen_set_local_annot(ctx, stmt->as.let.name, annot_hml_type);
+                }
+                if (stmt->as.let.type_annotation &&
+                    stmt->as.let.type_annotation->kind == TYPE_ARRAY &&
+                    stmt->as.let.type_annotation->element_type) {
+                    int et = codegen_type_to_unboxed_prim(stmt->as.let.type_annotation->element_type);
+                    if (et != CHECKED_UNKNOWN) {
+                        codegen_set_local_array_elem_type(ctx, stmt->as.let.name, et);
+                    }
                 }
             }
             char *safe_name = codegen_sanitize_ident(stmt->as.let.name);
@@ -511,9 +1113,13 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             codegen_bind_block_capture(ctx, stmt->as.let.name);
             if (stmt->as.let.value) {
                 char *value = codegen_expr_with_binding(ctx, stmt->as.let.value, stmt->as.let.name);
-                if (stmt->as.let.value->type == EXPR_FUNCTION && stmt->as.let.annotation_count > 0 &&
+                if (stmt->as.let.value->type == EXPR_FUNCTION &&
+                    stmt->as.let.annotation_count > 0 &&
                     ctx->closures && ctx->closures->func_expr == stmt->as.let.value) {
-                    ctx->closures->overflow_wrap = get_overflow_mode(stmt->as.let.annotations, stmt->as.let.annotation_count);
+                    ctx->closures->budget_max_allocs =
+                        get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count);
+                    ctx->closures->overflow_wrap =
+                        get_overflow_mode(stmt->as.let.annotations, stmt->as.let.annotation_count);
                 }
                 // Check if there's a custom object type annotation (for duck typing)
                 // But first check if it's a type alias - if so, use the resolved type
@@ -1014,6 +1620,11 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_push_loop_label(ctx, loop_label, loop_break_label, loop_continue_label);
             }
 
+            // OPTIMIZATION: Deterministic range-check elimination & typed-array
+            // loop hoisting. If eligible, emits a guarded fast path and opens
+            // `} else {` for the standard fallback loop below.
+            int did_range_elim = try_emit_range_elim_for_loop(ctx, stmt, for_ann, for_ann_count);
+
             // OPTIMIZATION: Analyze loop for unboxable counter
             int can_unbox_for = 0;
             if (ctx->type_ctx) {
@@ -1323,6 +1934,13 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 codegen_pop_scope(ctx);
                 codegen_pop_for_continue(ctx);
                 free(continue_label);
+            }
+
+            if (did_range_elim) {
+                codegen_indent_dec(ctx);
+                codegen_writeln(ctx, "}");
+                codegen_indent_dec(ctx);
+                codegen_writeln(ctx, "}");
             }
 
             if (loop_label) {
@@ -1672,6 +2290,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                 if (ctx->stack_check) {
                     codegen_writeln(ctx, "HML_CALL_EXIT();");
                 }
+                codegen_emit_budget_check(ctx, ret_val);
                 codegen_writeln(ctx, "return %s;", ret_val);
                 free(ret_val);
             } else {
@@ -1769,6 +2388,11 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                     // codegen_expr retains the value (via hml_retain_if_needed for idents),
                     // so the returned copy survives local cleanup even if the source is a local
                     char *value = codegen_expr(ctx, stmt->as.return_stmt.value);
+                    char *ret_tmp = NULL;
+                    if (ctx->budget_max_allocs >= 0) {
+                        ret_tmp = codegen_temp(ctx);
+                        codegen_writeln(ctx, "HmlValue %s = %s;", ret_tmp, value);
+                    }
                     // Pop exception contexts pushed by enclosing try-bodies
                     // before returning (otherwise the jmp_buf survives past
                     // this stack frame and a later throw will longjmp into
@@ -1783,7 +2407,13 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                     if (ctx->stack_check) {
                         codegen_writeln(ctx, "HML_CALL_EXIT();");
                     }
-                    codegen_writeln(ctx, "return %s;", value);
+                    if (ret_tmp) {
+                        codegen_emit_budget_check(ctx, ret_tmp);
+                        codegen_writeln(ctx, "return %s;", ret_tmp);
+                        free(ret_tmp);
+                    } else {
+                        codegen_writeln(ctx, "return %s;", value);
+                    }
                     free(value);
                 } else {
                     // Pop exception contexts pushed by enclosing try-bodies
@@ -1798,6 +2428,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                     if (ctx->stack_check) {
                         codegen_writeln(ctx, "HML_CALL_EXIT();");
                     }
+                    codegen_emit_budget_check(ctx, NULL);
                     codegen_writeln(ctx, "return hml_val_null();");
                 }
             }
@@ -2094,6 +2725,7 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                             if (ctx->stack_check) {
                                 codegen_writeln(ctx, "HML_CALL_EXIT();");
                             }
+                            codegen_emit_budget_check(ctx, return_value_var);
                             codegen_writeln(ctx, "return %s;", return_value_var);
                         }
                         codegen_indent_dec(ctx);

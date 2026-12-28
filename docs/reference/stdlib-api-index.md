@@ -8,7 +8,7 @@ complete importable API surface, generated from `stdlib/*.hml` by
 are verbatim from source; `[native]` marks re-exported native builtins
 whose parameter list comes from the module's documentation.
 
-56 modules, 1092 exported symbols. Import with
+56 modules, 1094 exported symbols. Import with
 `import { name } from "@stdlib/<module>";` — see
 [Standard Library Overview](stdlib-overview.md) and `stdlib/docs/` for
 full documentation.
@@ -292,6 +292,8 @@ fn is_valid_time(hour: i32, minute: i32, second: i32): bool  // Validate time co
 fn task_debug_info(task)  [native]  // Get debug info for a task (state, stack usage)
 fn set_stack_limit(bytes)  [native]
 fn get_stack_limit()  [native]
+fn alloc_count(...)  [native]
+fn alloc_bytes(...)  [native]
 fn inspect(val): string  // Inspect a value, returning a detailed string with type information
 fn hexdump(buf, len: i32): string  // Hexdump a buffer for debugging
 ```

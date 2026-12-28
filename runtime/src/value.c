@@ -76,6 +76,7 @@ static HmlFunction* fn_alloc(void) {
     HmlFunction *f = hml_slab_xalloc(sizeof(HmlFunction));
     f->param_names = NULL;
     f->param_names_static = 0;
+    hml_record_alloc(sizeof(HmlFunction));
     return f;
 }
 
@@ -144,6 +145,7 @@ HmlValue hml_val_string_n(const char *data, int32_t byte_len) {
     s->is_literal = 0;
     s->char_length = -1;
     s->ref_count = 1;
+    hml_record_alloc(sizeof(*s) + extra);
     return (HmlValue){ .type = HML_VAL_STRING, .as.as_string = s };
 }
 
@@ -178,6 +180,7 @@ HmlValue hml_val_string_owned(char *str, int length, int capacity) {
     s->is_literal = 0;
     s->char_length = -1;
     s->ref_count = 1;
+    hml_record_alloc(sizeof(HmlString) + (s->is_sso ? 0 : (size_t)capacity));
 
     v.as.as_string = s;
     return v;
@@ -203,6 +206,7 @@ static HmlValue alloc_buffer(int32_t size, int zero_fill) {
     b->ref_count = 1;
     atomic_store(&b->freed, 0);  // Not freed
     b->parent = NULL;            // Not a view
+    hml_record_alloc(sizeof(HmlBuffer) + (size_t)(size ? size : 1));
 
     HmlValue v;
     v.type = HML_VAL_BUFFER;
@@ -229,6 +233,8 @@ HmlValue hml_val_array(void) {
     a->ref_count = 1;
     a->element_type = HML_VAL_NULL;  // Untyped
     atomic_store(&a->freed, 0);  // Not freed
+    a->has_holes = 0;
+    hml_record_alloc(sizeof(HmlArray));
 
     v.as.as_array = a;
     return v;
@@ -238,6 +244,7 @@ HmlValue hml_val_object(void) {
     HmlValue v;
     v.type = HML_VAL_OBJECT;
     v.as.as_object = obj_pool_alloc();
+    hml_record_alloc(sizeof(HmlObject));
     return v;
 }
 
@@ -896,6 +903,7 @@ HmlValue hml_value_deep_copy(HmlValue val) {
 
                 // Copy element type
                 dst->element_type = src->element_type;
+                dst->has_holes = src->has_holes;
 
                 // Deep copy each element
                 for (int i = 0; i < src->length; i++) {

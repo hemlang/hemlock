@@ -56,6 +56,7 @@ Value builtin_alloc(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     // Record allocation for profiler and track pointer size
+    interp_record_alloc((size_t)size);
     PROFILER_ALLOC(ctx, ctx->current_source_file, ctx->current_line, (uint64_t)size);
     PROFILER_TRACK_PTR(ctx, ptr, (uint64_t)size, ctx->current_source_file, ctx->current_line);
 
@@ -410,6 +411,7 @@ Value builtin_talloc(Value *args, int num_args, ExecutionContext *ctx) {
     }
 
     // Record allocation for profiler and track pointer size
+    interp_record_alloc(total_size);
     PROFILER_ALLOC(ctx, ctx->current_source_file, ctx->current_line, (uint64_t)total_size);
     PROFILER_TRACK_PTR(ctx, ptr, (uint64_t)total_size, ctx->current_source_file, ctx->current_line);
 

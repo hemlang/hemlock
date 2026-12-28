@@ -64,6 +64,16 @@ int codegen_call_types(CodegenContext *ctx, Expr *expr, char *result,
         return 1;
     }
 
+    // Handle __alloc_count / __alloc_bytes builtins
+    if (strcmp(func_name, "__alloc_count") == 0 && num_args == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_alloc_count();", result);
+        return 1;
+    }
+    if (strcmp(func_name, "__alloc_bytes") == 0 && num_args == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_alloc_bytes();", result);
+        return 1;
+    }
+
     // Handle set_stack_limit builtin
     if ((strcmp(func_name, "set_stack_limit") == 0 || strcmp(func_name, "__set_stack_limit") == 0) && num_args == 1) {
         char *limit = codegen_expr(ctx, call_args[0]);
