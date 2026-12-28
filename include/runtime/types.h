@@ -147,6 +147,7 @@ typedef struct {
     int is_bound;              // If true, this is a bound method (don't free param arrays)
     int borrows_ast_params;    // If true, param arrays point to AST (don't free them)
     int is_pooled;             // If true, struct came from function pool (don't free struct)
+    int64_t budget_max_allocs; // @budget(max_allocs = N): >= 0 enforces limit, -1 = none
 } Function;
 
 // Task states

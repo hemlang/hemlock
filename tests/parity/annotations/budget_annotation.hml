@@ -1,0 +1,161 @@
+// Test @budget(max_allocs = N) annotation and @stdlib/debug alloc_count/alloc_bytes
+import { alloc_count, alloc_bytes } from "@stdlib/debug";
+
+@budget(max_allocs = 0)
+fn zero_alloc_sum(n: i32): i64 {
+    let total: i64 = 0;
+    for (let i = 0; i < n; i++) {
+        total = total + i;
+    }
+    return total;
+}
+
+@budget(max_allocs = 0)
+fn leaks_one(): i32 {
+    let a = [1, 2, 3];
+    return a.length;
+}
+
+@budget(2)
+fn alloc_n(n: i32): i32 {
+    let last = 0;
+    for (let i = 0; i < n; i++) {
+        let o = { v: i };
+        last = o.v;
+    }
+    return last;
+}
+
+@budget(max_allocs = 0)
+fn implicit_return_leak(do_alloc: bool) {
+    if (do_alloc) {
+        let b = buffer(16);
+        free(b);
+    }
+}
+
+@budget(max_allocs = 0)
+fn user_throw_wins(): i32 {
+    let a = [1, 2, 3];
+    if (a.length == 3) {
+        throw "custom_err";
+    }
+    return 0;
+}
+
+@budget(max_allocs = 0)
+fn finally_alloc(): i32 {
+    try {
+        return 42;
+    } finally {
+        let tmp = [9];
+        let _ = tmp.length;
+    }
+}
+
+async fn worker_allocs(): i64 {
+    let start = alloc_count();
+    let a = [1, 2, 3];
+    let b = { x: 1 };
+    let used = alloc_count() - start;
+    return used;
+}
+
+fn main() {
+    // 1. alloc_count() / alloc_bytes() basic monotonicity
+    let c0 = alloc_count();
+    let b0 = alloc_bytes();
+    let s = zero_alloc_sum(100);
+    let c1 = alloc_count();
+    let b1 = alloc_bytes();
+    print("zero_sum=" + s + " delta_c=" + (c1 - c0) + " delta_b=" + (b1 - b0));
+
+    let c2 = alloc_count();
+    let b2 = alloc_bytes();
+    let arr = [10, 20, 30];
+    let obj = { k: 1 };
+    let buf = buffer(64);
+    let raw = alloc(32);
+    let c3 = alloc_count();
+    let b3 = alloc_bytes();
+    free(buf);
+    free(raw);
+    print("allocs_delta=" + (c3 - c2) + " bytes_gt0=" + (b3 > b2));
+
+    // 2. @budget(max_allocs = 0) violation (direct call)
+    try {
+        leaks_one();
+        print("FAIL direct");
+    } catch (e) {
+        print("direct_caught=" + e.contains("Allocation budget exceeded: used 1 allocations (max 0)"));
+    }
+
+    // 3. @budget(max_allocs = 0) via indirect call (first-class function value)
+    let f = leaks_one;
+    try {
+        f();
+        print("FAIL indirect");
+    } catch (e) {
+        print("indirect_caught=" + e.contains("Allocation budget exceeded: used 1 allocations (max 0)"));
+    }
+
+    // 4. Positional @budget(2): exact boundary passes, 3 fails
+    print("budget2_ok=" + alloc_n(2));
+    try {
+        alloc_n(3);
+        print("FAIL budget2");
+    } catch (e) {
+        print("budget2_exceeded=" + e.contains("Allocation budget exceeded: used 3 allocations (max 2)"));
+    }
+
+    // 5. Implicit fallthrough return enforces @budget
+    implicit_return_leak(false);
+    print("implicit_ok=true");
+    try {
+        implicit_return_leak(true);
+        print("FAIL implicit");
+    } catch (e) {
+        print("implicit_caught=" + e.contains("Allocation budget exceeded: used 1 allocations (max 0)"));
+    }
+
+    // 6. Local closure with @budget(max_allocs = 1)
+    @budget(max_allocs = 1)
+    let local_fn = fn(make_two: bool): i32 {
+        let a = [1];
+        if (make_two) {
+            let b = [2];
+            return a.length + b.length;
+        }
+        return a.length;
+    };
+    print("closure_ok=" + local_fn(false));
+    try {
+        local_fn(true);
+        print("FAIL closure");
+    } catch (e) {
+        print("closure_caught=" + e.contains("Allocation budget exceeded: used 2 allocations (max 1)"));
+    }
+
+    // 7. User exception propagates instead of being masked by budget error
+    try {
+        user_throw_wins();
+        print("FAIL user_throw");
+    } catch (e) {
+        print("user_throw=" + e);
+    }
+
+    // 8. Allocation in finally block counts toward @budget
+    try {
+        finally_alloc();
+        print("FAIL finally");
+    } catch (e) {
+        print("finally_caught=" + e.contains("Allocation budget exceeded: used 1 allocations (max 0)"));
+    }
+
+    // 9. Per-thread isolation
+    let t = spawn(worker_allocs);
+    let worker_used = join(t);
+    print("worker_used=" + worker_used);
+}
+
+main();

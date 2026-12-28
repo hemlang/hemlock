@@ -1,5 +1,6 @@
 #include "frontend/annotations.h"
 #include "frontend/ast.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -20,6 +21,7 @@ static const AnnotationSpec known_annotations[] = {
     {"flatten",    ANNOT_TARGET_FN, 0, 0, 0},
     {"optimize",   ANNOT_TARGET_FN, 1, 1, 1},  // Requires 1 argument (level)
     {"warn_unused", ANNOT_TARGET_FN, 0, 0, 0},  // Warn if return value is ignored
+    {"budget",     ANNOT_TARGET_FN, 1, 1, 1},  // Allocation budget: @budget(max_allocs = N) or @budget(N)
 
     // Memory/FFI annotations
     {"aligned",    ANNOT_TARGET_LET, 1, 1, 1},     // Requires 1 argument (alignment)
@@ -181,6 +183,22 @@ int validate_annotations(Stmt *stmt) {
             }
         }
 
+        // Annotation-specific argument validation
+        if (strcmp(a->name, "budget") == 0 && a->arg_count == 1) {
+            AnnotationArg *arg = &a->args[0];
+            if (arg->name != NULL && strcmp(arg->name, "max_allocs") != 0) {
+                fprintf(stderr, "[line %d:%d] Error: @budget unknown argument '%s' (expected 'max_allocs')\n",
+                        a->line, a->column, arg->name);
+                has_error = 1;
+            } else if (arg->kind != ANNOT_ARG_NUMBER || !isfinite(arg->value.number_val) ||
+                       arg->value.number_val < 0.0 ||
+                       arg->value.number_val != floor(arg->value.number_val)) {
+                fprintf(stderr, "[line %d:%d] Error: @budget 'max_allocs' must be a non-negative integer\n",
+                        a->line, a->column);
+                has_error = 1;
+            }
+        }
+
         // Check for duplicates
         for (int j = 0; j < i; j++) {
             if (strcmp(annotations[j]->name, a->name) == 0) {
@@ -218,4 +236,20 @@ int has_inline_annotation(Annotation **annotations, int count) {
 
 int has_noinline_annotation(Annotation **annotations, int count) {
     return annotation_has(annotations, count, "noinline");
+}
+
+int64_t get_budget_max_allocs(Annotation **annotations, int count) {
+    Annotation *budget = annotation_get(annotations, count, "budget");
+    if (!budget || budget->arg_count < 1) {
+        return -1;
+    }
+    AnnotationArg *arg = &budget->args[0];
+    if (arg->name != NULL && strcmp(arg->name, "max_allocs") != 0) {
+        return -1;
+    }
+    if (arg->kind != ANNOT_ARG_NUMBER || !isfinite(arg->value.number_val) ||
+        arg->value.number_val < 0.0) {
+        return -1;
+    }
+    return (int64_t)arg->value.number_val;
 }

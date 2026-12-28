@@ -294,6 +294,8 @@ fn set_stack_limit(bytes)  [native]
 fn get_stack_limit()  [native]
 fn inspect(val): string  // Inspect a value, returning a detailed string with type information
 fn hexdump(buf, len: i32): string  // Hexdump a buffer for debugging
+fn alloc_count(): i64  [native]  // Per-thread heap allocation count since thread start
+fn alloc_bytes(): i64  [native]  // Per-thread heap allocation bytes since thread start
 ```
 
 ## @stdlib/decimal

@@ -5,6 +5,16 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Per-thread allocation counters and `@budget` function annotation**: added `alloc_count()` and `alloc_bytes()` to `@stdlib/debug` (backed by thread-local counters across runtime heap allocations in both the interpreter and compiled runtime) and a new `@budget(max_allocs = N)` / `@budget(N)` function annotation that checks thread-local allocations on function exit and throws a catchable runtime error if exceeded.
+
+### Performance
+
+- **`hemlockc` loop range-check elimination and typed-array loop hoisting**: canonical `for (let i = <const>=0; i < <bound>; i++)` loops with sound alias/mutation analysis now emit a guarded fast path (`HML_LIKELY`) that hoists array pointers, `elements` data pointers, typed scalar parameters, and outer typed accumulators, eliminating per-iteration bounds checks and boxing on dense `array<i32>`/`array<i64>`/`array<f32>`/`array<f64>` and untyped `array` loops while preserving exact fallback semantics for sparse arrays (`has_holes`), out-of-bounds indices, and runtime errors.
+
 ## [2.18.0] - 2026-12-08
 
 ### Added

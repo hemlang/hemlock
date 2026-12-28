@@ -76,6 +76,7 @@ HmlValue hml_alloc(int32_t size) {
     if (!ptr) {
         return hml_val_null();
     }
+    hml_record_alloc((size_t)size);
     return hml_val_ptr(ptr);
 }
 
@@ -398,6 +399,7 @@ HmlValue hml_talloc(HmlValue type_name, HmlValue count) {
         return hml_val_null();
     }
 
+    hml_record_alloc(total_size);
     return hml_val_ptr(ptr);
 }
 

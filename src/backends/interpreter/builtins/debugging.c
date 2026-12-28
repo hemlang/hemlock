@@ -277,3 +277,21 @@ Value builtin_get_stack_limit(Value *args, int num_args, ExecutionContext *ctx) 
 
     return val_i32(ctx->max_stack_depth);
 }
+
+Value builtin_alloc_count(Value *args, int num_args, ExecutionContext *ctx) {
+    (void)args;
+    if (num_args != 0) {
+        runtime_error(ctx, "alloc_count() expects no arguments");
+        return val_null();
+    }
+    return val_i64((int64_t)interp_tls_alloc_count);
+}
+
+Value builtin_alloc_bytes(Value *args, int num_args, ExecutionContext *ctx) {
+    (void)args;
+    if (num_args != 0) {
+        runtime_error(ctx, "alloc_bytes() expects no arguments");
+        return val_null();
+    }
+    return val_i64((int64_t)interp_tls_alloc_bytes);
+}

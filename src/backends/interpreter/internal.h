@@ -569,4 +569,14 @@ uint64_t profiler_untrack_ptr(ProfilerState *state, void *ptr);
 #define PROFILER_UNTRACK_PTR(ctx, ptr) \
     ((ctx)->profiler ? profiler_untrack_ptr((ctx)->profiler, ptr) : 0)
 
+// ========== PER-THREAD ALLOCATION COUNTERS & @budget ==========
+
+extern __thread uint64_t interp_tls_alloc_count;
+extern __thread uint64_t interp_tls_alloc_bytes;
+
+static inline void interp_record_alloc(size_t bytes) {
+    interp_tls_alloc_count++;
+    interp_tls_alloc_bytes += (uint64_t)bytes;
+}
+
 #endif // HEMLOCK_INTERPRETER_INTERNAL_H

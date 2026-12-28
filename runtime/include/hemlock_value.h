@@ -146,6 +146,16 @@ struct HmlBuffer {
                             // never dangle into a freed root allocation.
 };
 
+#ifndef HML_LIKELY
+#if defined(__GNUC__) || defined(__clang__)
+#define HML_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define HML_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define HML_LIKELY(x)   (x)
+#define HML_UNLIKELY(x) (x)
+#endif
+#endif
+
 // Array struct (dynamic array)
 struct HmlArray {
     HmlValue *elements;
@@ -154,6 +164,7 @@ struct HmlArray {
     _Atomic int ref_count;
     HmlValueType element_type;  // HML_VAL_NULL for untyped
     _Atomic int freed;   // Atomic flag: 1 if freed via free(), 0 otherwise
+    uint8_t has_holes;   // 1 if sparse index assignment inserted HML_VAL_NULL holes
 };
 
 // Field entry struct - unified storage for name and value (reduces fragmentation)
@@ -722,6 +733,25 @@ static inline void hml_array_set_i32_fast(HmlArray *arr, int32_t index, HmlValue
     extern void hml_array_set(HmlValue arr, HmlValue index, HmlValue val);
     hml_array_set((HmlValue){ .type = HML_VAL_ARRAY, .as.as_array = arr },
                   (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = index }, val);
+}
+
+// Fast path: range-eliminated array[i32] = value where 0 <= index < arr->length
+// has already been proven by the enclosing loop guard.
+static inline void hml_array_set_unchecked(HmlArray *arr, HmlValue *elements, int32_t index, HmlValue val) {
+    if (HML_UNLIKELY(arr->element_type != HML_VAL_NULL && val.type != arr->element_type)) {
+        extern void hml_array_set(HmlValue arr, HmlValue index, HmlValue val);
+        hml_array_set((HmlValue){ .type = HML_VAL_ARRAY, .as.as_array = arr },
+                      (HmlValue){ .type = HML_VAL_I32, .as.as_i32 = index }, val);
+        return;
+    }
+    HmlValue old = elements[index];
+    if (hml_needs_refcount(val)) {
+        hml_retain(&val);
+    }
+    if (hml_needs_refcount(old)) {
+        hml_release(&old);
+    }
+    elements[index] = val;
 }
 
 // Fast path: Increment i32 variable in-place

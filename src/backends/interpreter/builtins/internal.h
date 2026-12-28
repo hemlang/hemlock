@@ -65,6 +65,8 @@ Value builtin_assert(Value *args, int num_args, ExecutionContext *ctx);
 Value builtin_panic(Value *args, int num_args, ExecutionContext *ctx);
 Value builtin_set_stack_limit(Value *args, int num_args, ExecutionContext *ctx);
 Value builtin_get_stack_limit(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_alloc_count(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_alloc_bytes(Value *args, int num_args, ExecutionContext *ctx);
 
 // Math builtins (math.c)
 Value builtin_sin(Value *args, int num_args, ExecutionContext *ctx);

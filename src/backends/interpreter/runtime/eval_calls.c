@@ -1116,6 +1116,7 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 // Execute body - reset return state first
                 ctx->return_state.is_returning = 0;
                 ctx->return_state.return_value = val_null();  // Reset to prevent stale values
+                uint64_t budget_allocs_before = interp_tls_alloc_count;
                 // A parameter that failed its type annotation (or a throwing
                 // default) leaves an exception pending: don't run the body,
                 // or its first failure would replace the real error.
@@ -1149,6 +1150,17 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     result = val_null();
                 } else {
                     result = ctx->return_state.return_value;
+                }
+
+                // Enforce @budget(max_allocs = N) on normal return
+                if (fn->budget_max_allocs >= 0 && !ctx->exception_state.is_throwing) {
+                    uint64_t used_allocs = interp_tls_alloc_count - budget_allocs_before;
+                    if (used_allocs > (uint64_t)fn->budget_max_allocs) {
+                        VALUE_RELEASE(result);
+                        result = val_null();
+                        runtime_error(ctx, "Allocation budget exceeded: used %llu allocations (max %lld)",
+                                      (unsigned long long)used_allocs, (long long)fn->budget_max_allocs);
+                    }
                 }
 
                 // Check return type if specified (but not if exception is being thrown)

@@ -1319,6 +1319,24 @@ HmlValue hml_set_stack_limit(HmlValue limit);
 HmlValue hml_builtin_get_stack_limit(HmlClosureEnv *env);
 HmlValue hml_builtin_set_stack_limit(HmlClosureEnv *env, HmlValue limit);
 
+// Per-thread heap allocation counters (for @stdlib/debug and @budget)
+extern __thread uint64_t hml_tls_alloc_count;
+extern __thread uint64_t hml_tls_alloc_bytes;
+
+static inline void hml_record_alloc(size_t bytes) {
+    hml_tls_alloc_count++;
+    hml_tls_alloc_bytes += (uint64_t)bytes;
+}
+
+static inline uint64_t hml_alloc_count_raw(void) {
+    return hml_tls_alloc_count;
+}
+
+HmlValue hml_alloc_count(void);
+HmlValue hml_alloc_bytes(void);
+HmlValue hml_builtin_alloc_count(HmlClosureEnv *env);
+HmlValue hml_builtin_alloc_bytes(HmlClosureEnv *env);
+
 // Inline call depth tracking macros (faster than function calls)
 // Use branch prediction hint - stack overflow is rare
 #define HML_CALL_ENTER() do { \

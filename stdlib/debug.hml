@@ -10,9 +10,13 @@
 // task_debug_info(task) -> object  - Get debug info for a task (state, stack usage)
 // set_stack_limit(bytes: i32)     - Set maximum stack size for tasks
 // get_stack_limit() -> i32        - Get current stack size limit
+// alloc_count() -> i64            - Thread-local heap allocation count
+// alloc_bytes() -> i64            - Thread-local heap allocated bytes
 export let task_debug_info = __task_debug_info;
 export let set_stack_limit = __set_stack_limit;
 export let get_stack_limit = __get_stack_limit;
+export let alloc_count = __alloc_count;
+export let alloc_bytes = __alloc_bytes;
 
 // ========== INSPECTION UTILITIES ==========
 

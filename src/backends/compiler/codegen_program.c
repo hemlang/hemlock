@@ -189,6 +189,7 @@ void codegen_function_decl(CodegenContext *ctx, Expr *func, const char *name, An
     FuncGenState saved_state;
     funcgen_save_state(ctx, &saved_state);
     ctx->function_has_try = codegen_body_has_try(func->as.function.body);
+    ctx->budget_max_allocs = get_budget_max_allocs(annotations, annotation_count);
 
     // Note: Type inference scope management is disabled.
     // Type checking is done in a separate pass before codegen.
@@ -206,6 +207,11 @@ void codegen_function_decl(CodegenContext *ctx, Expr *func, const char *name, An
     // Track call depth for stack overflow detection (can be disabled for performance)
     if (ctx->stack_check) {
         codegen_writeln(ctx, "HML_CALL_ENTER();");
+    }
+
+    // Snapshot allocation counter for @budget(max_allocs = N)
+    if (ctx->budget_max_allocs >= 0) {
+        codegen_writeln(ctx, "uint64_t _hml_budget_start = hml_alloc_count_raw();");
     }
 
     // Set up the defer frame + unwind context if the body contains defers
@@ -245,6 +251,7 @@ void codegen_function_decl(CodegenContext *ctx, Expr *func, const char *name, An
     if (ctx->stack_check) {
         codegen_writeln(ctx, "HML_CALL_EXIT();");
     }
+    codegen_emit_budget_check(ctx, NULL);
     codegen_writeln(ctx, "return hml_val_null();");
 
     codegen_indent_dec(ctx);
@@ -286,6 +293,7 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
     ctx->function_has_try = codegen_body_has_try(func->as.function.body);
     ctx->current_module = closure->source_module;
     ctx->current_closure = closure;
+    ctx->budget_max_allocs = closure->budget_max_allocs;
 
     // For closures from modules, reset num_locals to 0 so they don't see main file locals.
     // Main file closures keep outer scope locals visible.
@@ -373,6 +381,10 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
         codegen_writeln(ctx, "HML_CALL_ENTER();");
     }
 
+    if (ctx->budget_max_allocs >= 0) {
+        codegen_writeln(ctx, "uint64_t _hml_budget_start = hml_alloc_count_raw();");
+    }
+
     // Set up the defer frame + unwind context if the body contains defers
     codegen_emit_defer_prologue(ctx, func->as.function.body);
 
@@ -395,6 +407,7 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
     if (ctx->stack_check) {
         codegen_writeln(ctx, "HML_CALL_EXIT();");
     }
+    codegen_emit_budget_check(ctx, NULL);
     codegen_writeln(ctx, "return hml_val_null();");
 
     codegen_indent_dec(ctx);
@@ -799,6 +812,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             FuncGenState saved_state;
             funcgen_save_state(ctx, &saved_state);
             ctx->function_has_try = codegen_body_has_try(func->as.function.body);
+            ctx->budget_max_allocs = get_budget_max_allocs(annotations, annotation_count);
 
             // Add parameters (taking ownership), apply defaults, set up
             // shared env, and generate body
@@ -807,6 +821,9 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             funcgen_apply_defaults(ctx, func);
             funcgen_convert_params(ctx, func);
             ctx->locals_body_start = ctx->num_locals;
+            if (ctx->budget_max_allocs >= 0) {
+                codegen_writeln(ctx, "uint64_t _hml_budget_start = hml_alloc_count_raw();");
+            }
             codegen_emit_defer_prologue(ctx, func->as.function.body);
             funcgen_setup_shared_env(ctx, func, NULL);
             funcgen_generate_body(ctx, func);
@@ -816,6 +833,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             codegen_emit_defer_exit(ctx);
             codegen_emit_local_cleanup(ctx, NULL);
             codegen_emit_param_cleanup(ctx);
+            codegen_emit_budget_check(ctx, NULL);
             codegen_writeln(ctx, "return hml_val_null();");
 
             // Restore state
@@ -1394,6 +1412,11 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
         if (is_function_def(stmt, &name, &func)) {
             codegen_add_main_var(ctx, name);
             codegen_add_main_func(ctx, name, func->as.function.num_params, func->as.function.rest_param != NULL, func->as.function.param_is_ref, func);  // Also track as function definition with param count, rest param, ref params, and AST for inlining
+            if (stmt->type == STMT_LET &&
+                get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count) >= 0 &&
+                ctx->num_main_funcs > 0) {
+                ctx->main_func_inlinable[ctx->num_main_funcs - 1] = 0;
+            }
         } else if (stmt->type == STMT_CONST) {
             codegen_add_main_var(ctx, stmt->as.const_stmt.name);
             codegen_add_const(ctx, stmt->as.const_stmt.name);
@@ -1646,6 +1669,11 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
             // Function definitions: assign function value to static global
             // Use _main_ prefix to avoid C name conflicts (e.g., kill, exit, fork)
             char *value = codegen_expr_with_binding(ctx, func, name);
+            if (stmt->type == STMT_LET && stmt->as.let.annotation_count > 0 &&
+                ctx->closures && ctx->closures->func_expr == func) {
+                ctx->closures->budget_max_allocs =
+                    get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count);
+            }
             codegen_writeln(ctx, "_main_%s = %s;", name, value);
             free(value);
         } else if (stmt->type == STMT_CONST) {
@@ -1671,6 +1699,14 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                 const char *annot_hml_type = codegen_annot_primitive_name(stmt->as.let.type_annotation);
                 if (annot_hml_type) {
                     codegen_set_main_annot(ctx, stmt->as.let.name, annot_hml_type);
+                }
+                if (stmt->as.let.type_annotation &&
+                    stmt->as.let.type_annotation->kind == TYPE_ARRAY &&
+                    stmt->as.let.type_annotation->element_type) {
+                    int et = codegen_type_to_unboxed_prim(stmt->as.let.type_annotation->element_type);
+                    if (et != CHECKED_UNKNOWN) {
+                        codegen_set_main_array_elem_type(ctx, stmt->as.let.name, et);
+                    }
                 }
             }
             if (stmt->as.let.value) {

@@ -48,11 +48,17 @@ CodegenContext* codegen_new(FILE *output) {
     ctx->local_vars = NULL;
     ctx->local_needs_cleanup = NULL;
     ctx->local_annots = NULL;
+    ctx->local_array_elem_types = NULL;
+    ctx->local_param_scalar_types = NULL;
     ctx->local_is_raw = NULL;
     ctx->main_annot_names = NULL;
     ctx->main_annot_types = NULL;
     ctx->num_main_annots = 0;
     ctx->main_annot_capacity = 0;
+    ctx->main_array_elem_names = NULL;
+    ctx->main_array_elem_types = NULL;
+    ctx->num_main_array_elems = 0;
+    ctx->main_array_elem_capacity = 0;
     ctx->num_locals = 0;
     ctx->local_capacity = 0;
     ctx->locals_body_start = 0;
@@ -141,6 +147,8 @@ CodegenContext* codegen_new(FILE *output) {
     ctx->type_ctx = NULL;  // Set by caller (main.c) if type checking enabled
     ctx->optimize = 1;  // Enable optimization by default
     ctx->stack_check = 1;  // Enable stack checking by default (can be overridden by caller)
+    ctx->budget_max_allocs = -1;  // No active @budget annotation
+    ctx->range_elim = NULL;
     ctx->function_has_try = 0;
     ctx->has_defers = 0;  // Track if any defers exist in current function
     ctx->defer_unwind_active = 0;
@@ -169,9 +177,14 @@ void codegen_free(CodegenContext *ctx) {
         free(ctx->local_needs_cleanup);
         free(ctx->local_is_raw);
         free(ctx->local_annots);
+        free(ctx->local_array_elem_types);
+        free(ctx->local_param_scalar_types);
         for (int i = 0; i < ctx->num_main_annots; i++) free(ctx->main_annot_names[i]);
         free(ctx->main_annot_names);
         free(ctx->main_annot_types);
+        for (int i = 0; i < ctx->num_main_array_elems; i++) free(ctx->main_array_elem_names[i]);
+        free(ctx->main_array_elem_names);
+        free(ctx->main_array_elem_types);
 
         // Free closures
         ClosureInfo *c = ctx->closures;
@@ -458,14 +471,18 @@ void codegen_add_local(CodegenContext *ctx, const char *name) {
         char **new_vars = realloc(ctx->local_vars, (size_t)new_cap * sizeof(char*));
         int *new_cleanup = realloc(ctx->local_needs_cleanup, (size_t)new_cap * sizeof(int));
         const char **new_annots = realloc(ctx->local_annots, (size_t)new_cap * sizeof(const char*));
+        int *new_arr_elems = realloc(ctx->local_array_elem_types, (size_t)new_cap * sizeof(int));
+        int *new_param_scalars = realloc(ctx->local_param_scalar_types, (size_t)new_cap * sizeof(int));
         int *new_raw = realloc(ctx->local_is_raw, (size_t)new_cap * sizeof(int));
-        if (!new_vars || !new_cleanup || !new_annots || !new_raw) {
+        if (!new_vars || !new_cleanup || !new_annots || !new_arr_elems || !new_param_scalars || !new_raw) {
             fprintf(stderr, "error: Failed to expand local variable storage\n");
             exit(1);
         }
         ctx->local_vars = new_vars;
         ctx->local_needs_cleanup = new_cleanup;
         ctx->local_annots = new_annots;
+        ctx->local_array_elem_types = new_arr_elems;
+        ctx->local_param_scalar_types = new_param_scalars;
         ctx->local_is_raw = new_raw;
         ctx->local_capacity = new_cap;
     }
@@ -473,6 +490,8 @@ void codegen_add_local(CodegenContext *ctx, const char *name) {
     // Scope management is handled by restoring num_locals at block exit.
     ctx->local_needs_cleanup[ctx->num_locals] = 1;
     ctx->local_annots[ctx->num_locals] = NULL;
+    ctx->local_array_elem_types[ctx->num_locals] = CHECKED_UNKNOWN;
+    ctx->local_param_scalar_types[ctx->num_locals] = CHECKED_UNKNOWN;
     ctx->local_is_raw[ctx->num_locals] = 0;
     ctx->local_vars[ctx->num_locals++] = strdup(name);
 }
@@ -522,6 +541,8 @@ void codegen_remove_local(CodegenContext *ctx, const char *name) {
             ctx->local_vars[i] = NULL;
             ctx->local_needs_cleanup[i] = 0;
             ctx->local_annots[i] = NULL;
+            ctx->local_array_elem_types[i] = CHECKED_UNKNOWN;
+            ctx->local_param_scalar_types[i] = CHECKED_UNKNOWN;
             ctx->local_is_raw[i] = 0;
             return;
         }
@@ -600,6 +621,125 @@ const char *codegen_get_local_annot(CodegenContext *ctx, const char *name) {
     for (int i = ctx->num_locals - 1; i >= 0; i--) {
         if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
             return ctx->local_annots[i];
+        }
+    }
+    return NULL;
+}
+
+int codegen_type_to_unboxed_prim(Type *t) {
+    if (!t) return CHECKED_UNKNOWN;
+    switch (t->kind) {
+        case TYPE_I32: return CHECKED_I32;
+        case TYPE_I64: return CHECKED_I64;
+        case TYPE_F32: return CHECKED_F32;
+        case TYPE_F64: return CHECKED_F64;
+        default:       return CHECKED_UNKNOWN;
+    }
+}
+
+void codegen_set_local_array_elem_type(CodegenContext *ctx, const char *name, int elem_type) {
+    for (int i = ctx->num_locals - 1; i >= 0; i--) {
+        if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
+            ctx->local_array_elem_types[i] = elem_type;
+            return;
+        }
+    }
+}
+
+int codegen_get_local_array_elem_type(CodegenContext *ctx, const char *name) {
+    for (int i = ctx->num_locals - 1; i >= 0; i--) {
+        if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
+            return ctx->local_array_elem_types[i];
+        }
+    }
+    return CHECKED_UNKNOWN;
+}
+
+void codegen_set_local_param_scalar_type(CodegenContext *ctx, const char *name, int scalar_type) {
+    for (int i = ctx->num_locals - 1; i >= 0; i--) {
+        if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
+            ctx->local_param_scalar_types[i] = scalar_type;
+            return;
+        }
+    }
+}
+
+int codegen_get_local_param_scalar_type(CodegenContext *ctx, const char *name) {
+    for (int i = ctx->num_locals - 1; i >= 0; i--) {
+        if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
+            return ctx->local_param_scalar_types[i];
+        }
+    }
+    return CHECKED_UNKNOWN;
+}
+
+void codegen_set_main_array_elem_type(CodegenContext *ctx, const char *name, int elem_type) {
+    for (int i = 0; i < ctx->num_main_array_elems; i++) {
+        if (strcmp(ctx->main_array_elem_names[i], name) == 0) {
+            ctx->main_array_elem_types[i] = elem_type;
+            return;
+        }
+    }
+    if (ctx->num_main_array_elems >= ctx->main_array_elem_capacity) {
+        int new_cap = ctx->main_array_elem_capacity ? ctx->main_array_elem_capacity * 2 : 16;
+        char **new_names = realloc(ctx->main_array_elem_names, (size_t)new_cap * sizeof(char*));
+        int *new_types = realloc(ctx->main_array_elem_types, (size_t)new_cap * sizeof(int));
+        if (!new_names || !new_types) return;
+        ctx->main_array_elem_names = new_names;
+        ctx->main_array_elem_types = new_types;
+        ctx->main_array_elem_capacity = new_cap;
+    }
+    ctx->main_array_elem_names[ctx->num_main_array_elems] = strdup(name);
+    ctx->main_array_elem_types[ctx->num_main_array_elems] = elem_type;
+    ctx->num_main_array_elems++;
+}
+
+int codegen_get_main_array_elem_type(CodegenContext *ctx, const char *name) {
+    for (int i = 0; i < ctx->num_main_array_elems; i++) {
+        if (strcmp(ctx->main_array_elem_names[i], name) == 0) {
+            return ctx->main_array_elem_types[i];
+        }
+    }
+    return CHECKED_UNKNOWN;
+}
+
+const RangeElimArray *codegen_find_range_elim_array(CodegenContext *ctx, Expr *obj_expr, Expr *idx_expr, const char **out_c_counter) {
+    if (!ctx || !ctx->range_elim || !obj_expr || !idx_expr) return NULL;
+    if (obj_expr->type != EXPR_IDENT || idx_expr->type != EXPR_IDENT) return NULL;
+    const char *arr_name = obj_expr->as.ident.name;
+    const char *idx_name = idx_expr->as.ident.name;
+    for (RangeElimScope *s = ctx->range_elim; s; s = s->parent) {
+        if (strcmp(idx_name, s->counter_name) == 0) {
+            for (int k = 0; k < s->num_arrays; k++) {
+                if (strcmp(arr_name, s->arrays[k].arr_name) == 0) {
+                    if (out_c_counter) *out_c_counter = s->c_counter_var;
+                    return &s->arrays[k];
+                }
+            }
+            // Counter name matched this scope; don't match an outer scope with same counter name
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+const RangeElimScalar *codegen_find_range_elim_scalar(CodegenContext *ctx, const char *name) {
+    if (!ctx || !ctx->range_elim || !name) return NULL;
+    for (RangeElimScope *s = ctx->range_elim; s; s = s->parent) {
+        for (int k = 0; k < s->num_scalars; k++) {
+            if (strcmp(name, s->scalars[k].var_name) == 0) {
+                return &s->scalars[k];
+            }
+        }
+    }
+    return NULL;
+}
+
+const char *codegen_find_range_elim_counter(CodegenContext *ctx, const char *name) {
+    if (!ctx || !ctx->range_elim || !name) return NULL;
+    for (RangeElimScope *s = ctx->range_elim; s; s = s->parent) {
+        if (strcmp(name, s->counter_name) == 0) {
+            return s->c_counter_var;
         }
     }
     return NULL;
@@ -2175,6 +2315,8 @@ void funcgen_save_state(CodegenContext *ctx, FuncGenState *state) {
     state->func_param_is_ref = ctx->func_param_is_ref;
     state->func_rest_param = ctx->func_rest_param;
     state->function_has_try = ctx->function_has_try;
+    state->budget_max_allocs = ctx->budget_max_allocs;
+    state->range_elim = ctx->range_elim;
 
     // Initialize for new function
     ctx->defer_stack = NULL;
@@ -2196,6 +2338,27 @@ void funcgen_save_state(CodegenContext *ctx, FuncGenState *state) {
     ctx->func_param_is_ref = NULL;
     ctx->func_rest_param = NULL;
     ctx->function_has_try = 0;  // Caller sets via codegen_body_has_try(body)
+    ctx->budget_max_allocs = -1;
+    ctx->range_elim = NULL;
+}
+
+void codegen_emit_budget_check(CodegenContext *ctx, const char *ret_var_to_release) {
+    if (ctx->budget_max_allocs < 0) return;
+    codegen_writeln(ctx, "{");
+    codegen_indent_inc(ctx);
+    codegen_writeln(ctx, "uint64_t _hml_budget_used = hml_alloc_count_raw() - _hml_budget_start;");
+    codegen_writeln(ctx, "if (HML_UNLIKELY(_hml_budget_used > %lluULL)) {",
+                    (unsigned long long)ctx->budget_max_allocs);
+    codegen_indent_inc(ctx);
+    if (ret_var_to_release) {
+        codegen_writeln(ctx, "hml_release(&%s);", ret_var_to_release);
+    }
+    codegen_writeln(ctx, "hml_runtime_error_line(\"Allocation budget exceeded: used %%llu allocations (max %lld)\", (unsigned long long)_hml_budget_used);",
+                    (long long)ctx->budget_max_allocs);
+    codegen_indent_dec(ctx);
+    codegen_writeln(ctx, "}");
+    codegen_indent_dec(ctx);
+    codegen_writeln(ctx, "}");
 }
 
 void funcgen_restore_state(CodegenContext *ctx, FuncGenState *state) {
@@ -2237,6 +2400,8 @@ void funcgen_restore_state(CodegenContext *ctx, FuncGenState *state) {
     ctx->func_param_is_ref = state->func_param_is_ref;
     ctx->func_rest_param = state->func_rest_param;
     ctx->function_has_try = state->function_has_try;
+    ctx->budget_max_allocs = state->budget_max_allocs;
+    ctx->range_elim = state->range_elim;
     shared_env_clear(ctx);
 }
 
@@ -2249,7 +2414,23 @@ void funcgen_add_params(CodegenContext *ctx, Expr *func) {
     ctx->func_rest_param = func->as.function.rest_param;
 
     for (int i = 0; i < func->as.function.num_params; i++) {
-        codegen_add_local(ctx, func->as.function.param_names[i]);
+        const char *pname = func->as.function.param_names[i];
+        codegen_add_local(ctx, pname);
+        int is_ref = func->as.function.param_is_ref && func->as.function.param_is_ref[i];
+        if (!is_ref && func->as.function.param_types && func->as.function.param_types[i]) {
+            Type *pt = func->as.function.param_types[i];
+            if (pt->kind == TYPE_ARRAY && pt->element_type) {
+                int et = codegen_type_to_unboxed_prim(pt->element_type);
+                if (et != CHECKED_UNKNOWN) {
+                    codegen_set_local_array_elem_type(ctx, pname, et);
+                }
+            } else {
+                int st = codegen_type_to_unboxed_prim(pt);
+                if (st != CHECKED_UNKNOWN) {
+                    codegen_set_local_param_scalar_type(ctx, pname, st);
+                }
+            }
+        }
     }
     if (func->as.function.rest_param) {
         codegen_add_local(ctx, func->as.function.rest_param);

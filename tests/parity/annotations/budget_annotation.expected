@@ -1,0 +1,13 @@
+zero_sum=4950 delta_c=0 delta_b=0
+allocs_delta=4 bytes_gt0=true
+direct_caught=true
+indirect_caught=true
+budget2_ok=1
+budget2_exceeded=true
+implicit_ok=true
+implicit_caught=true
+closure_ok=1
+closure_caught=true
+user_throw=custom_err
+finally_caught=true
+worker_used=2

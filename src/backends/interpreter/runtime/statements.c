@@ -1,4 +1,5 @@
 #include "hemlock_alloc.h"
+#include "frontend/annotations.h"
 #include "internal.h"
 #include <stdatomic.h>
 
@@ -25,6 +26,10 @@ void eval_stmt(Stmt *stmt, Environment *env, ExecutionContext *ctx) {
                     VALUE_RELEASE(value);
                     break;
                 }
+            }
+            if (value.type == VAL_FUNCTION && stmt->as.let.annotation_count > 0) {
+                value.as.as_function->budget_max_allocs =
+                    get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count);
             }
             env_define(env, stmt->as.let.name, value, 0, ctx);  // 0 = mutable
             // Remember the annotation so reassignments enforce it too

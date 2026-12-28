@@ -79,9 +79,19 @@ static Value main_loop_invoke(Value func, ExecutionContext *ctx) {
 
     Environment *call_env = env_new(fn->closure_env);
     ctx->return_state.is_returning = 0;
+    uint64_t budget_allocs_before = interp_tls_alloc_count;
     eval_stmt(fn->body, call_env, ctx);
     Value result = ctx->return_state.is_returning ? ctx->return_state.return_value : val_null();
     ctx->return_state.is_returning = 0;
+    if (fn->budget_max_allocs >= 0 && !ctx->exception_state.is_throwing) {
+        uint64_t used_allocs = interp_tls_alloc_count - budget_allocs_before;
+        if (used_allocs > (uint64_t)fn->budget_max_allocs) {
+            VALUE_RELEASE(result);
+            result = val_null();
+            runtime_error(ctx, "Allocation budget exceeded: used %llu allocations (max %lld)",
+                          (unsigned long long)used_allocs, (long long)fn->budget_max_allocs);
+        }
+    }
     env_release(call_env);
     return result;
 }
