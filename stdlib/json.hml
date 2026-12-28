@@ -96,26 +96,35 @@ export fn stringify_file(path: string, value) {
 // Pretty Printing
 // ============================================================================
 
-// Internal: Format value with indentation
-fn format_value(value, depth: i32, indent_str: string): string {
+// Internal: Look up or extend cached indentation prefix for a given depth
+fn get_indent(indents: array, indent_str: string, depth: i32): string {
+	while (indents.length <= depth) {
+		indents.push(indents[indents.length - 1] + indent_str);
+	}
+	return indents[depth];
+}
+
+// Internal: Append formatted JSON value into `parts` chunk array (O(N) total)
+fn format_into(value, depth: i32, indent_str: string, indents: array, parts: array) {
 	let value_type = typeof(value);
 
-	// Primitives
 	if (value_type == "null") {
-		return "null";
+		parts.push("null");
+		return;
 	}
 
 	if (value_type == "bool") {
 		if (value) {
-			return "true";
+			parts.push("true");
 		} else {
-			return "false";
+			parts.push("false");
 		}
+		return;
 	}
 
 	if (value_type == "string") {
-		// Escape and quote
-		return escape_json_string(value);
+		parts.push(value.serialize());
+		return;
 	}
 
 	if (value_type == "i8" || value_type == "i16" || value_type == "i32" || value_type == "i64" ||
@@ -127,131 +136,55 @@ fn format_value(value, depth: i32, indent_str: string): string {
 		value_type == "f64" ||
 		value_type == "integer" ||
 		value_type == "number") {
-		// Use stringify to convert number to string representation
-		return stringify(value);
+		parts.push(format_number(value));
+		return;
 	}
 
-	// Arrays
 	if (value_type == "array") {
-		return format_array(value, depth, indent_str);
+		let n = value.length;
+		if (n == 0) {
+			parts.push("[]");
+			return;
+		}
+		let item_prefix = "\n" + get_indent(indents, indent_str, depth + 1);
+		let close_prefix = "\n" + get_indent(indents, indent_str, depth) + "]";
+		parts.push("[");
+		for (let i = 0; i < n; i++) {
+			parts.push(item_prefix);
+			format_into(value[i], depth + 1, indent_str, indents, parts);
+			if (i < n - 1) {
+				parts.push(",");
+			}
+		}
+		parts.push(close_prefix);
+		return;
 	}
 
-	// Objects
 	if (value_type == "object") {
-		return format_object(value, depth, indent_str);
+		let keys = value.keys();
+		let n = keys.length;
+		if (n == 0) {
+			parts.push("{}");
+			return;
+		}
+		let item_prefix = "\n" + get_indent(indents, indent_str, depth + 1);
+		let close_prefix = "\n" + get_indent(indents, indent_str, depth) + "}";
+		parts.push("{");
+		for (let i = 0; i < n; i++) {
+			let key = keys[i];
+			parts.push(item_prefix);
+			parts.push(key.serialize());
+			parts.push(": ");
+			format_into(value[key], depth + 1, indent_str, indents, parts);
+			if (i < n - 1) {
+				parts.push(",");
+			}
+		}
+		parts.push(close_prefix);
+		return;
 	}
 
 	throw "Cannot format value of type: " + value_type;
-}
-
-// Internal: Format array with pretty indentation
-fn format_array(arr: array, depth: i32, indent_str: string): string {
-	if (arr.length == 0) {
-		return "[]";
-	}
-
-	let result = "[";
-	let newline = "\n";
-	let current_indent = repeat_string(indent_str, depth + 1);
-	let closing_indent = repeat_string(indent_str, depth);
-
-	for (let i = 0; i < arr.length; i++) {
-		result = result + (newline + current_indent);
-		result = result + format_value(arr[i], depth + 1, indent_str);
-
-		if (i < arr.length - 1) {
-			result = result + ",";
-		}
-	}
-
-	result = result + (newline + closing_indent + "]");
-	return result;
-}
-
-// Internal: Format object with pretty indentation
-fn format_object(obj, depth: i32, indent_str: string): string {
-	let keys = object_keys(obj);
-
-	if (keys.length == 0) {
-		return "{}";
-	}
-
-	let result = "{";
-	let newline = "\n";
-	let current_indent = repeat_string(indent_str, depth + 1);
-	let closing_indent = repeat_string(indent_str, depth);
-
-	for (let i = 0; i < keys.length; i++) {
-		let key = keys[i];
-		let value = obj[key];
-
-		result = result + (newline + current_indent);
-		result = result + (escape_json_string(key) + ": ");
-		result = result + format_value(value, depth + 1, indent_str);
-
-		if (i < keys.length - 1) {
-			result = result + ",";
-		}
-	}
-
-	result = result + (newline + closing_indent + "}");
-	return result;
-}
-
-// Internal: JSON escape for a control character (code < 0x20)
-fn escape_control_char(code: i32): string {
-	if (code == 8) {
-		return "\\b";
-	}
-	if (code == 12) {
-		return "\\f";
-	}
-	let hex = "0123456789abcdef";
-	return "\\u00" + hex.char_at(code >> 4) + hex.char_at(code & 15);
-}
-
-// Internal: Escape string for JSON
-fn escape_json_string(s: string): string {
-	let result = "\"";
-
-	for (let i = 0; i < s.length; i++) {
-		let ch = s[i];
-
-		if (ch == '"') {
-			result = result + "\\\"";
-		} else if (ch == '\\') {
-			result = result + "\\\\";
-		} else if (ch == '\n') {
-			result = result + "\\n";
-		} else if (ch == '\r') {
-			result = result + "\\r";
-		} else if (ch == '\t') {
-			result = result + "\\t";
-		} else if (i32(ch) < 0x20) {
-			// Remaining control characters are not allowed raw in JSON
-			result = result + escape_control_char(i32(ch));
-		} else {
-			// Concatenate rune with string (rune is automatically converted)
-			result = result + ("" + ch);
-		}
-	}
-
-	result = result + "\"";
-	return result;
-}
-
-// Internal: Repeat string n times
-fn repeat_string(s: string, count: i32): string {
-	let result = "";
-	for (let i = 0; i < count; i++) {
-		result = result + s;
-	}
-	return result;
-}
-
-// Internal: Get object keys
-fn object_keys(obj) {
-	return obj.keys();
 }
 
 // Pretty print JSON with indentation
@@ -262,7 +195,7 @@ export fn pretty(value, indent?: null) {
 	if (indent != null) {
 		if (typeof(indent) == "i32" || typeof(indent) == "integer") {
 			// Number of spaces
-			indent_str = repeat_string(" ", indent);
+			indent_str = " ".repeat(indent);
 		} else if (typeof(indent) == "string") {
 			// Custom string (e.g., "\t")
 			indent_str = indent;
@@ -271,7 +204,10 @@ export fn pretty(value, indent?: null) {
 		}
 	}
 
-	return format_value(value, 0, indent_str);
+	let indents = [""];
+	let parts = [];
+	format_into(value, 0, indent_str, indents, parts);
+	return parts.join("");
 }
 
 // Pretty print JSON to file

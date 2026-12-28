@@ -9,6 +9,7 @@
  */
 
 #include "builtins_internal.h"
+#include "obj_shape.h"
 #include "slab_alloc.h"
 #include <string.h>
 
@@ -165,10 +166,19 @@ void hml_free(HmlValue ptr_or_buffer) {
             if (!atomic_compare_exchange_strong(&obj->freed, &expected, 1)) {
                 hml_runtime_error("double free detected on object");
             }
-            // Release all field values and free names (decrements ref_counts)
-            for (int i = 0; i < obj->num_fields; i++) {
-                hml_release(&obj->fields[i].value);
-                hml_slab_free(obj->fields[i].name);
+            // Release all field values and free names (unless borrowed from shared shape)
+            if (obj->shape) {
+                for (int i = 0; i < obj->num_fields; i++) {
+                    hml_release(&obj->fields[i].value);
+                }
+                hml_obj_shape_release(obj->shape);
+                obj->shape = NULL;
+                obj->hash_table = NULL;
+            } else {
+                for (int i = 0; i < obj->num_fields; i++) {
+                    hml_release(&obj->fields[i].value);
+                    hml_slab_free(obj->fields[i].name);
+                }
             }
             // Free internal data but keep the struct alive so the refcount
             // cleanup path (object_free) can detect the manual free and only

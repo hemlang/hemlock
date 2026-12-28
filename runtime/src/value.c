@@ -8,6 +8,7 @@
 #include "hemlock_alloc.h"
 #include "slab_alloc.h"
 #include "../include/hemlock_runtime.h"
+#include "obj_shape.h"
 #include "num_convert.h"
 #include "chan_core.h"
 #include "builtins_internal.h"  // print_value_to, for the uncaught-task report
@@ -45,6 +46,7 @@ static HmlObject* obj_pool_alloc(void) {
     obj->is_pooled = 1;
     obj->hash_table = NULL;
     obj->hash_capacity = 0;
+    obj->shape = NULL;
     return obj;
 }
 
@@ -529,10 +531,20 @@ static void object_free(HmlObject *obj) {
             }
             return;
         }
-        // Release field values and free field names
-        for (int i = 0; i < obj->num_fields; i++) {
-            hml_slab_free(obj->fields[i].name);
-            hml_release(&obj->fields[i].value);
+        // Release field values and free field names (unless borrowed from shared shape)
+        if (obj->shape) {
+            for (int i = 0; i < obj->num_fields; i++) {
+                hml_release(&obj->fields[i].value);
+            }
+            hml_obj_shape_release(obj->shape);
+            obj->shape = NULL;
+            obj->hash_table = NULL;
+            obj->hash_capacity = 0;
+        } else {
+            for (int i = 0; i < obj->num_fields; i++) {
+                hml_slab_free(obj->fields[i].name);
+                hml_release(&obj->fields[i].value);
+            }
         }
         free(obj->type_name);
         obj->type_name = NULL;

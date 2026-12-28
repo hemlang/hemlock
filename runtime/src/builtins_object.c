@@ -10,8 +10,29 @@
 #include "hemlock_alloc.h"
 #include "slab_alloc.h"
 #include "builtins_internal.h"
+#include "obj_shape.h"
 
 // ========== OBJECT OPERATIONS ==========
+
+// Materialize owned copies of field names & hash table before structural mutation.
+static void hml_object_unshare_shape(HmlObject *obj) {
+    if (!obj || !obj->shape) return;
+    HmlObjShape *s = obj->shape;
+    for (int i = 0; i < obj->num_fields; i++) {
+        obj->fields[i].name = hml_xstrdup(obj->fields[i].name);
+    }
+    if (obj->hash_table && obj->hash_capacity > 0) {
+        size_t ht_bytes = sizeof(int) * (size_t)obj->hash_capacity;
+        int *ht_copy = hml_xmalloc(ht_bytes);
+        memcpy(ht_copy, obj->hash_table, ht_bytes);
+        obj->hash_table = ht_copy;
+    } else {
+        obj->hash_table = NULL;
+        obj->hash_capacity = 0;
+    }
+    obj->shape = NULL;
+    hml_obj_shape_release(s);
+}
 
 // DJB2 hash function - fast and good distribution for field names
 static uint32_t djb2_hash(const char *str) {
@@ -25,6 +46,7 @@ static uint32_t djb2_hash(const char *str) {
 
 // Rebuild hash table for object with power-of-two capacity (load factor <= 0.7)
 static void object_hash_rebuild(HmlObject *obj) {
+    if (obj->shape) hml_object_unshare_shape(obj);
     free(obj->hash_table);
 
     int new_capacity = 16;
@@ -231,6 +253,11 @@ void hml_object_set_field(HmlValue obj, const char *field, HmlValue val) {
         return;
     }
 
+    // Materialize private field names & hash table before adding a new field
+    if (o->shape) {
+        hml_object_unshare_shape(o);
+    }
+
     // Add new field - grow storage if needed
     if (o->num_fields >= o->capacity) {
         // SECURITY: Check for integer overflow before doubling capacity
@@ -287,6 +314,11 @@ int hml_object_delete_field(HmlValue obj, const char *field) {
 
     if (found_index == -1) {
         return 0;  // Not found
+    }
+
+    // Materialize private field names & hash table before deleting a field
+    if (o->shape) {
+        hml_object_unshare_shape(o);
     }
 
     // Release the value and free the field name (unified storage)

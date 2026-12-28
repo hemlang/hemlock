@@ -2,6 +2,7 @@
 #define HEMLOCK_IO_INTERNAL_H
 
 #include "../internal.h"
+#include "json_simd.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,17 +11,13 @@
 
 // ========== SERIALIZATION SUPPORT ==========
 
-// Cycle detection for JSON serialization (uses Object** specifically)
-// Note: This is distinct from VisitedSet in internal.h which uses void** for general cycle detection
-typedef struct {
-    Object **visited;
-    int count;
-    int capacity;
-} SerializeVisitedSet;
+// Cycle detection for JSON serialization (stack-inline + hash table)
+typedef HmlJsonVisitedSet SerializeVisitedSet;
 
 // JSON parsing
 typedef struct {
     const char *input;
+    size_t len;
     int pos;
     int depth;   // current nesting depth (bounds recursion on untrusted JSON)
 } JSONParser;

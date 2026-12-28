@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "shared/obj_shape.h"
 #include "type_promotion.h"
 #include <stdatomic.h>
 
@@ -131,9 +132,19 @@ Value builtin_free(Value *args, int num_args, ExecutionContext *ctx) {
         }
 
         // Release all field values (decrements their ref_counts)
-        for (int i = 0; i < obj->num_fields; i++) {
-            value_release(obj->fields[i].value);
-            free(obj->fields[i].name);
+        if (obj->shape) {
+            for (int i = 0; i < obj->num_fields; i++) {
+                value_release(obj->fields[i].value);
+            }
+            hml_obj_shape_release(obj->shape);
+            obj->shape = NULL;
+            obj->hash_table = NULL;
+            obj->hash_capacity = 0;
+        } else {
+            for (int i = 0; i < obj->num_fields; i++) {
+                value_release(obj->fields[i].value);
+                free(obj->fields[i].name);
+            }
         }
         // Free internal data but keep struct alive for cleanup to check freed flag.
         // A pooled object can outgrow its inline field storage.
