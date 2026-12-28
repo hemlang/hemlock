@@ -747,6 +747,7 @@ void eval_stmt(Stmt *stmt, Environment *env, ExecutionContext *ctx) {
             obj->hash_table = NULL;  // No hash table - use linear search fallback
             obj->hash_capacity = 0;
             obj->is_pooled = 0;  // Heap-allocated, not from the object pool
+            obj->shape = NULL;
 
             for (int i = 0; i < type->num_variants; i++) {
                 obj->fields[i].name = hml_xstrdup(type->variant_names[i]);

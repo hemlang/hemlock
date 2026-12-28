@@ -3117,6 +3117,75 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
             return result;
         }
 
+        // SIMD SwissTable builtins (used by @stdlib/collections HashMap/Set)
+        if (strcmp(fn_name, "__swiss_new") == 0 && expr->as.call.num_args == 0) {
+            codegen_writeln(ctx, "HmlValue %s = hml_swiss_new();", result);
+            return result;
+        }
+        if (strcmp(fn_name, "__swiss_get") == 0 && expr->as.call.num_args == 4) {
+            char *tbl = codegen_expr(ctx, expr->as.call.args[0]);
+            char *keys = codegen_expr(ctx, expr->as.call.args[1]);
+            char *vals = codegen_expr(ctx, expr->as.call.args[2]);
+            char *key = codegen_expr(ctx, expr->as.call.args[3]);
+            codegen_writeln(ctx, "HmlValue %s = hml_swiss_get(%s, %s, %s, %s);", result, tbl, keys, vals, key);
+            codegen_writeln(ctx, "hml_release(&%s);", tbl);
+            codegen_writeln(ctx, "hml_release(&%s);", keys);
+            codegen_writeln(ctx, "hml_release(&%s);", vals);
+            codegen_writeln(ctx, "hml_release(&%s);", key);
+            free(tbl); free(keys); free(vals); free(key);
+            return result;
+        }
+        if (strcmp(fn_name, "__swiss_has") == 0 && expr->as.call.num_args == 3) {
+            char *tbl = codegen_expr(ctx, expr->as.call.args[0]);
+            char *keys = codegen_expr(ctx, expr->as.call.args[1]);
+            char *key = codegen_expr(ctx, expr->as.call.args[2]);
+            codegen_writeln(ctx, "HmlValue %s = hml_swiss_has(%s, %s, %s);", result, tbl, keys, key);
+            codegen_writeln(ctx, "hml_release(&%s);", tbl);
+            codegen_writeln(ctx, "hml_release(&%s);", keys);
+            codegen_writeln(ctx, "hml_release(&%s);", key);
+            free(tbl); free(keys); free(key);
+            return result;
+        }
+        if (strcmp(fn_name, "__swiss_set") == 0 && expr->as.call.num_args == 5) {
+            char *tbl = codegen_expr(ctx, expr->as.call.args[0]);
+            char *keys = codegen_expr(ctx, expr->as.call.args[1]);
+            char *vals = codegen_expr(ctx, expr->as.call.args[2]);
+            char *key = codegen_expr(ctx, expr->as.call.args[3]);
+            char *val = codegen_expr(ctx, expr->as.call.args[4]);
+            codegen_writeln(ctx, "HmlValue %s = hml_swiss_set(%s, %s, %s, %s, %s);", result, tbl, keys, vals, key, val);
+            codegen_writeln(ctx, "hml_release(&%s);", tbl);
+            codegen_writeln(ctx, "hml_release(&%s);", keys);
+            codegen_writeln(ctx, "hml_release(&%s);", vals);
+            codegen_writeln(ctx, "hml_release(&%s);", key);
+            codegen_writeln(ctx, "hml_release(&%s);", val);
+            free(tbl); free(keys); free(vals); free(key); free(val);
+            return result;
+        }
+        if (strcmp(fn_name, "__swiss_delete") == 0 && expr->as.call.num_args == 4) {
+            char *tbl = codegen_expr(ctx, expr->as.call.args[0]);
+            char *keys = codegen_expr(ctx, expr->as.call.args[1]);
+            char *vals = codegen_expr(ctx, expr->as.call.args[2]);
+            char *key = codegen_expr(ctx, expr->as.call.args[3]);
+            codegen_writeln(ctx, "HmlValue %s = hml_swiss_delete(%s, %s, %s, %s);", result, tbl, keys, vals, key);
+            codegen_writeln(ctx, "hml_release(&%s);", tbl);
+            codegen_writeln(ctx, "hml_release(&%s);", keys);
+            codegen_writeln(ctx, "hml_release(&%s);", vals);
+            codegen_writeln(ctx, "hml_release(&%s);", key);
+            free(tbl); free(keys); free(vals); free(key);
+            return result;
+        }
+        if (strcmp(fn_name, "__swiss_clear") == 0 && expr->as.call.num_args == 3) {
+            char *tbl = codegen_expr(ctx, expr->as.call.args[0]);
+            char *keys = codegen_expr(ctx, expr->as.call.args[1]);
+            char *vals = codegen_expr(ctx, expr->as.call.args[2]);
+            codegen_writeln(ctx, "HmlValue %s = hml_swiss_clear(%s, %s, %s);", result, tbl, keys, vals);
+            codegen_writeln(ctx, "hml_release(&%s);", tbl);
+            codegen_writeln(ctx, "hml_release(&%s);", keys);
+            codegen_writeln(ctx, "hml_release(&%s);", vals);
+            free(tbl); free(keys); free(vals);
+            return result;
+        }
+
         user_call_path:;
 
         // Stabilize the callee identifier before generating argument code.

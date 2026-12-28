@@ -192,6 +192,7 @@ Value env_get(Environment *env, const char *name, ExecutionContext *ctx);
 
 // Function pool - O(1) allocation for closures in hot loops
 Function* fn_pool_alloc(void);
+int object_fields_in_pool_storage(Object *obj);
 
 // Grow an object's field array to at least new_capacity entries.
 // Handles pooled objects (whose fields may point to static pool storage
@@ -208,6 +209,7 @@ int object_lookup_field_with_hash(Object *obj, const char *name, uint32_t hash);
 int object_validate_ic(Object *obj, int cached_idx, const char *name);  // Validate IC cache entry
 int object_hash_insert(Object *obj, const char *name, int field_index);  // Insert field into hash table
 void object_hash_build(Object *obj);  // Eagerly build hash table for populated object
+void object_unshare_shape(Object *obj);  // Materialize private field names & hash table before mutation
 
 // Set to 1 (monotonic, never reset) the first time any async task is
 // spawned. The per-AST-node property inline cache is shared across all

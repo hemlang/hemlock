@@ -218,6 +218,7 @@ Value call_string_method(String *str, const char *method, Value *args, int num_a
 
             JSONParser parser;
             parser.input = str->data;
+            parser.len = (size_t)str->length;
             parser.pos = 0;
             parser.depth = 0;
 

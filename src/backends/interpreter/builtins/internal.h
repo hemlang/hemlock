@@ -404,4 +404,12 @@ Value builtin_regex_error(Value *args, int num_args, ExecutionContext *ctx);
 Value builtin_regex_replace(Value *args, int num_args, ExecutionContext *ctx);
 Value builtin_regex_replace_all(Value *args, int num_args, ExecutionContext *ctx);
 
+// SIMD SwissTable builtins (swisstable.c)
+Value builtin_swiss_new(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_swiss_get(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_swiss_has(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_swiss_set(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_swiss_delete(Value *args, int num_args, ExecutionContext *ctx);
+Value builtin_swiss_clear(Value *args, int num_args, ExecutionContext *ctx);
+
 #endif // BUILTINS_INTERNAL_H

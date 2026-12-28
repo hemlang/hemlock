@@ -3,8 +3,10 @@
 #define HEMLOCK_JSON_STRING_H
 
 #include "utf8.h"
+#include "json_simd.h"
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     char *data;
@@ -32,13 +34,34 @@ static inline int hml_json_append_quoted(HmlJsonBuffer *buf, const char *str,
                                          size_t len, int by_rune) {
     if (len > INT_MAX - 2 || !hml_json_reserve(buf, len + 2)) return 0;
     buf->data[buf->len++] = '"';
-    for (size_t i = 0; i < len; i++) {
-        uint32_t c = (unsigned char)str[i];
-        if (by_rune && c >= 0x80) {
-            if ((c & 0xc0) == 0x80) continue;
-            c = hml_utf8_decode_at(str, (int)i);
-            i = hml_utf8_next_start(str, (int)len, (int)i) - 1;
+    const char *p = str;
+    const char *end = str + len;
+
+    while (p < end) {
+        const char *hit = hml_json_scan_needs_escape(p, end, by_rune);
+        if (hit > p) {
+            size_t run = (size_t)(hit - p);
+            if (buf->capacity - buf->len < run && !hml_json_reserve(buf, run)) return 0;
+            memcpy(buf->data + buf->len, p, run);
+            buf->len += run;
+            p = hit;
+            if (p >= end) break;
         }
+
+        uint32_t c = (unsigned char)*p;
+        if (by_rune && c >= 0x80) {
+            if ((c & 0xc0) == 0x80) {
+                p++;
+                continue;
+            }
+            size_t off = (size_t)(p - str);
+            c = hml_utf8_decode_at(str, (int)off);
+            p = str + hml_utf8_next_start(str, (int)len, (int)off);
+            if (buf->capacity - buf->len < 6 && !hml_json_reserve(buf, 6)) return 0;
+            buf->len += hml_utf8_encode(c, buf->data + buf->len);
+            continue;
+        }
+        p++;
 
         // A control escape consumes six bytes. Earlier escapes can exhaust
         // the initial reservation even before a run of ordinary characters.
@@ -61,8 +84,6 @@ static inline int hml_json_append_quoted(HmlJsonBuffer *buf, const char *str,
                     buf->data[buf->len++] = '0';
                     buf->data[buf->len++] = hex[c >> 4];
                     buf->data[buf->len++] = hex[c & 15];
-                } else if (by_rune && c >= 0x80) {
-                    buf->len += hml_utf8_encode(c, buf->data + buf->len);
                 } else {
                     buf->data[buf->len++] = (char)c;
                 }

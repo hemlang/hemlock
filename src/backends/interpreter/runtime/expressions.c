@@ -639,6 +639,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 }
 
                 // Add new field and maintain hash table in amortized O(1)
+                object_unshare_shape(obj);
                 int new_num_fields = obj->num_fields + 1;
                 // Grow field array (handles pooled objects safely)
                 FieldEntry *new_fields = object_grow_fields(obj, new_num_fields);
@@ -674,6 +675,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         return value;
                     }
 
+                    object_unshare_shape(obj);
                     int new_num_fields = obj->num_fields + 1;
                     FieldEntry *new_fields = object_grow_fields(obj, new_num_fields);
                     if (!new_fields) {
@@ -1164,6 +1166,7 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             }
 
             // Field doesn't exist - add it dynamically!
+            object_unshare_shape(obj);
             if (obj->num_fields >= obj->capacity) {
                 // SECURITY: Check for integer overflow before doubling capacity
                 if (obj->capacity > INT_MAX / 2) {

@@ -264,6 +264,7 @@ static HmlValue create_keypair_object(void *pkey) {
     obj->hash_table = NULL;  // Lazy initialization
     obj->hash_capacity = 0;
     obj->is_pooled = 0;
+    obj->shape = NULL;
 
     obj->fields[0].name = hml_xstrdup("private_key");
     obj->fields[0].value = hml_val_ptr(pkey);

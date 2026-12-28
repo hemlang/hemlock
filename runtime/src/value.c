@@ -6,7 +6,9 @@
  */
 
 #include "hemlock_alloc.h"
+#include "slab_alloc.h"
 #include "../include/hemlock_runtime.h"
+#include "obj_shape.h"
 #include "num_convert.h"
 #include "chan_core.h"
 #include "builtins_internal.h"  // print_value_to, for the uncaught-task report
@@ -17,161 +19,61 @@
 #include <stdatomic.h>
 #include <pthread.h>
 
-// ========== OBJECT POOL ==========
-// Pre-allocate Object structs + field storage to avoid malloc/free churn
-// in hot loops. Uses a free list for O(1) alloc/free.
+// ========== PER-THREAD SLAB-BACKED OBJECT & FUNCTION ALLOCATION ==========
+// Objects are allocated together with inline field storage (8 fields = 248 B,
+// fitting directly in the 256 B per-thread slab class) with zero mutex locks
+// and no 512-object global cap.
 
-// Must match HML_OBJECT_POOL_SIZE and HML_OBJECT_POOL_FIELDS_CAPACITY
-// in include/hemlock_limits.h
-#ifndef HML_OBJECT_POOL_SIZE
-#define HML_OBJECT_POOL_SIZE 512
-#endif
 #ifndef HML_OBJECT_POOL_FIELDS_CAPACITY
 #define HML_OBJECT_POOL_FIELDS_CAPACITY 8
 #endif
-#define OBJ_POOL_SIZE HML_OBJECT_POOL_SIZE
 #define OBJ_POOL_FIELDS_CAP HML_OBJECT_POOL_FIELDS_CAPACITY
 
 typedef struct {
-    HmlObject objects[OBJ_POOL_SIZE];
-    HmlFieldEntry fields_storage[OBJ_POOL_SIZE][OBJ_POOL_FIELDS_CAP];
-    int free_list[OBJ_POOL_SIZE];
-    int free_count;
-    pthread_mutex_t mutex;
-} HmlObjectPool;
-
-static HmlObjectPool obj_pool = {0};
-static pthread_once_t obj_pool_once = PTHREAD_ONCE_INIT;
-
-static void obj_pool_init_internal(void) {
-    pthread_mutex_init(&obj_pool.mutex, NULL);
-    for (int i = 0; i < OBJ_POOL_SIZE; i++) {
-        obj_pool.free_list[i] = OBJ_POOL_SIZE - 1 - i;
-    }
-    obj_pool.free_count = OBJ_POOL_SIZE;
-}
-
-static void obj_pool_init(void) {
-    pthread_once(&obj_pool_once, obj_pool_init_internal);
-}
+    HmlObject obj;
+    HmlFieldEntry inline_fields[OBJ_POOL_FIELDS_CAP];
+} HmlPooledObject;
 
 static HmlObject* obj_pool_alloc(void) {
-    obj_pool_init();
-    pthread_mutex_lock(&obj_pool.mutex);
-    if (obj_pool.free_count > 0) {
-        int idx = obj_pool.free_list[--obj_pool.free_count];
-        pthread_mutex_unlock(&obj_pool.mutex);
-
-        HmlObject *obj = &obj_pool.objects[idx];
-        obj->type_name = NULL;
-        obj->fields = obj_pool.fields_storage[idx];
-        obj->num_fields = 0;
-        obj->capacity = OBJ_POOL_FIELDS_CAP;
-        obj->ref_count = 1;
-        atomic_store(&obj->freed, 0);
-        obj->is_pooled = 1;
-        obj->hash_table = NULL;
-        obj->hash_capacity = 0;
-        return obj;
-    }
-    pthread_mutex_unlock(&obj_pool.mutex);
-    return NULL;
+    HmlPooledObject *po = hml_slab_xalloc(sizeof(HmlPooledObject));
+    HmlObject *obj = &po->obj;
+    obj->type_name = NULL;
+    obj->fields = po->inline_fields;
+    obj->num_fields = 0;
+    obj->capacity = OBJ_POOL_FIELDS_CAP;
+    obj->ref_count = 1;
+    atomic_store(&obj->freed, 0);
+    obj->is_pooled = 1;
+    obj->hash_table = NULL;
+    obj->hash_capacity = 0;
+    obj->shape = NULL;
+    return obj;
 }
 
-static int obj_is_pooled(HmlObject *obj) {
-    return obj >= &obj_pool.objects[0] && obj < &obj_pool.objects[OBJ_POOL_SIZE];
-}
-
-// True while a pooled object's fields still live in the pool's inline
-// storage (i.e. they have never been grown onto the heap).
+// True while a pooled object's fields still live in its inline storage
+// (i.e. they have never been grown onto the heap).
 int hml_obj_fields_in_pool_storage(HmlObject *obj) {
-    if (!obj_is_pooled(obj)) return 0;
-    int idx = (int)(obj - &obj_pool.objects[0]);
-    return obj->fields == obj_pool.fields_storage[idx];
+    if (!obj || !obj->is_pooled) return 0;
+    HmlPooledObject *po = (HmlPooledObject *)obj;
+    return obj->fields == po->inline_fields;
 }
 
 static void obj_pool_free(HmlObject *obj) {
-    if (!obj_is_pooled(obj)) return;
-    int idx = (int)(obj - &obj_pool.objects[0]);
+    if (!obj) return;
+    HmlPooledObject *po = (HmlPooledObject *)obj;
 
-    // If fields were grown beyond pooled storage, free the grown array
-    if (obj->fields != obj_pool.fields_storage[idx]) {
+    // If fields were grown beyond inline storage, free the grown array.
+    // (free(NULL) is a safe no-op if builtin_free already cleared obj->fields.)
+    if (obj->fields != po->inline_fields) {
         free(obj->fields);
     }
     free(obj->hash_table);
-    obj->fields = obj_pool.fields_storage[idx];
-    obj->hash_table = NULL;
-    obj->is_pooled = 0;
-
-    pthread_mutex_lock(&obj_pool.mutex);
-    obj_pool.free_list[obj_pool.free_count++] = idx;
-    pthread_mutex_unlock(&obj_pool.mutex);
+    hml_slab_free(po);
 }
 
-// ========== FUNCTION POOL ==========
-// Pre-allocate Function structs for closures created in hot loops.
-
-// Must match HML_FUNCTION_POOL_SIZE in include/hemlock_limits.h
-#ifndef HML_FUNCTION_POOL_SIZE
-#define HML_FUNCTION_POOL_SIZE 512
-#endif
-#define FN_POOL_SIZE HML_FUNCTION_POOL_SIZE
-
-typedef struct {
-    HmlFunction functions[FN_POOL_SIZE];
-    int free_list[FN_POOL_SIZE];
-    int free_count;
-    pthread_mutex_t mutex;
-} HmlFunctionPool;
-
-static HmlFunctionPool fn_pool = {0};
-static pthread_once_t fn_pool_once = PTHREAD_ONCE_INIT;
-
-static void fn_pool_init_internal(void) {
-    pthread_mutex_init(&fn_pool.mutex, NULL);
-    for (int i = 0; i < FN_POOL_SIZE; i++) {
-        fn_pool.free_list[i] = FN_POOL_SIZE - 1 - i;
-    }
-    fn_pool.free_count = FN_POOL_SIZE;
-}
-
-static void fn_pool_init(void) {
-    pthread_once(&fn_pool_once, fn_pool_init_internal);
-}
-
-static HmlFunction* fn_pool_alloc(void) {
-    fn_pool_init();
-    pthread_mutex_lock(&fn_pool.mutex);
-    if (fn_pool.free_count > 0) {
-        int idx = fn_pool.free_list[--fn_pool.free_count];
-        pthread_mutex_unlock(&fn_pool.mutex);
-        return &fn_pool.functions[idx];
-    }
-    pthread_mutex_unlock(&fn_pool.mutex);
-    return NULL;
-}
-
-static int fn_is_pooled(HmlFunction *fn) {
-    return fn >= &fn_pool.functions[0] && fn < &fn_pool.functions[FN_POOL_SIZE];
-}
-
-static void fn_pool_return(HmlFunction *fn) {
-    if (!fn_is_pooled(fn)) return;
-    int idx = (int)(fn - &fn_pool.functions[0]);
-
-    pthread_mutex_lock(&fn_pool.mutex);
-    fn_pool.free_list[fn_pool.free_count++] = idx;
-    pthread_mutex_unlock(&fn_pool.mutex);
-}
-
-// Helper: allocate a function struct (pool first, fallback to malloc)
+// Helper: allocate a function struct from the per-thread 128 B slab class
 static HmlFunction* fn_alloc(void) {
-    HmlFunction *f = fn_pool_alloc();
-    if (!f) f = malloc(sizeof(HmlFunction));
-    if (!f) {
-        fprintf(stderr, "Fatal: out of memory allocating function\n");
-        abort();
-    }
+    HmlFunction *f = hml_slab_xalloc(sizeof(HmlFunction));
     f->param_names = NULL;
     f->param_names_static = 0;
     return f;
@@ -229,9 +131,9 @@ HmlValue hml_val_string_n(const char *data, int32_t byte_len) {
     }
 
     // Keep slices private even for a single ASCII byte. Larger copies use
-    // trailing storage so the header and bytes still take just one malloc.
+    // trailing storage so the header and bytes still take just one allocation.
     size_t extra = byte_len <= HML_SSO_THRESHOLD ? 0 : (size_t)byte_len + 1;
-    HmlString *s = malloc(sizeof(*s) + extra);
+    HmlString *s = hml_slab_alloc(sizeof(*s) + extra);
     if (!s) hml_runtime_error("Out of memory allocating string");
     s->data = extra ? (char *)(s + 1) : s->inline_data;
     s->capacity = extra ? byte_len + 1 : HML_SSO_THRESHOLD + 1;
@@ -249,7 +151,7 @@ HmlValue hml_val_string_owned(char *str, int length, int capacity) {
     HmlValue v;
     v.type = HML_VAL_STRING;
 
-    HmlString *s = malloc(sizeof(HmlString));
+    HmlString *s = hml_slab_alloc(sizeof(HmlString));
     if (!s) {
         hml_runtime_error("Out of memory allocating string");
     }
@@ -285,7 +187,7 @@ static HmlValue alloc_buffer(int32_t size, int zero_fill) {
     if (size < 0) {
         hml_runtime_error("buffer() size must be positive");
     }
-    HmlBuffer *b = calloc(1, sizeof(HmlBuffer));
+    HmlBuffer *b = hml_slab_calloc(sizeof(HmlBuffer));
     if (!b) {
         return hml_val_null();
     }
@@ -293,7 +195,7 @@ static HmlValue alloc_buffer(int32_t size, int zero_fill) {
     // buffers) still gets a valid 1-byte allocation so data is never NULL.
     b->data = size && !zero_fill ? malloc(size) : calloc(size ? size : 1, 1);
     if (!b->data) {
-        free(b);
+        hml_slab_free(b);
         return hml_val_null();
     }
     b->length = size;
@@ -320,7 +222,7 @@ HmlValue hml_val_array(void) {
     HmlValue v;
     v.type = HML_VAL_ARRAY;
 
-    HmlArray *a = hml_xmalloc(sizeof(HmlArray));
+    HmlArray *a = hml_slab_xalloc(sizeof(HmlArray));
     a->elements = NULL;
     a->length = 0;
     a->capacity = 0;
@@ -335,24 +237,7 @@ HmlValue hml_val_array(void) {
 HmlValue hml_val_object(void) {
     HmlValue v;
     v.type = HML_VAL_OBJECT;
-
-    // Try pool first for O(1) allocation with pre-allocated field storage
-    HmlObject *o = obj_pool_alloc();
-    if (!o) {
-        // Pool exhausted — fallback to malloc
-        o = hml_xmalloc(sizeof(HmlObject));
-        o->type_name = NULL;
-        o->fields = NULL;
-        o->num_fields = 0;
-        o->capacity = 0;
-        o->ref_count = 1;
-        atomic_store(&o->freed, 0);
-        o->is_pooled = 0;
-        o->hash_table = NULL;
-        o->hash_capacity = 0;
-    }
-
-    v.as.as_object = o;
+    v.as.as_object = obj_pool_alloc();
     return v;
 }
 
@@ -596,7 +481,7 @@ static void string_free(HmlString *str) {
         if (!str->is_sso) {
             free(str->data);
         }
-        free(str);
+        hml_slab_free(str);
     }
 }
 
@@ -612,7 +497,7 @@ static void buffer_free(HmlBuffer *buf) {
         } else {
             free(buf->data);
         }
-        free(buf);
+        hml_slab_free(buf);
     }
 }
 
@@ -621,7 +506,7 @@ static void array_free(HmlArray *arr) {
         if (atomic_load(&arr->freed)) {
             // Array was manually freed via hml_free(): the elements were
             // already released there. Only free the struct wrapper.
-            free(arr);
+            hml_slab_free(arr);
             return;
         }
         // Release all elements
@@ -629,7 +514,7 @@ static void array_free(HmlArray *arr) {
             hml_release(&arr->elements[i]);
         }
         free(arr->elements);
-        free(arr);
+        hml_slab_free(arr);
     }
 }
 
@@ -642,26 +527,36 @@ static void object_free(HmlObject *obj) {
             if (obj->is_pooled) {
                 obj_pool_free(obj);
             } else {
-                free(obj);
+                hml_slab_free(obj);
             }
             return;
         }
-        // Release field values and free field names
-        for (int i = 0; i < obj->num_fields; i++) {
-            free(obj->fields[i].name);
-            hml_release(&obj->fields[i].value);
+        // Release field values and free field names (unless borrowed from shared shape)
+        if (obj->shape) {
+            for (int i = 0; i < obj->num_fields; i++) {
+                hml_release(&obj->fields[i].value);
+            }
+            hml_obj_shape_release(obj->shape);
+            obj->shape = NULL;
+            obj->hash_table = NULL;
+            obj->hash_capacity = 0;
+        } else {
+            for (int i = 0; i < obj->num_fields; i++) {
+                hml_slab_free(obj->fields[i].name);
+                hml_release(&obj->fields[i].value);
+            }
         }
         free(obj->type_name);
         obj->type_name = NULL;
         obj->num_fields = 0;
 
-        // Return to pool if pooled, otherwise free everything
+        // Return to slab pool if pooled, otherwise free everything
         if (obj->is_pooled) {
             obj_pool_free(obj);
         } else {
             free(obj->fields);
             free(obj->hash_table);
-            free(obj);
+            hml_slab_free(obj);
         }
     }
 }
@@ -683,12 +578,7 @@ static void function_free(HmlFunction *fn) {
             hml_release(&fn->bound_self);
             fn->bound_self = hml_val_null();
         }
-        // Return to pool if pooled, otherwise free
-        if (fn_is_pooled(fn)) {
-            fn_pool_return(fn);
-        } else {
-            free(fn);
-        }
+        hml_slab_free(fn);
     }
 }
 
@@ -1377,7 +1267,7 @@ const char* hml_typeof_str(HmlValue val) {
 // ========== CLOSURE ENVIRONMENT ==========
 
 HmlClosureEnv* hml_closure_env_new(int num_vars) {
-    HmlClosureEnv *env = hml_xmalloc(sizeof(HmlClosureEnv));
+    HmlClosureEnv *env = hml_slab_xalloc(sizeof(HmlClosureEnv));
     env->captured = hml_xcalloc(num_vars, sizeof(HmlValue));
     env->num_captured = num_vars;
     env->parent = NULL;
@@ -1412,7 +1302,7 @@ void hml_closure_env_free(HmlClosureEnv *env) {
         }
         pthread_mutex_destroy(&env->mutex);
         free(env->captured);
-        free(env);
+        hml_slab_free(env);
     }
 }
 

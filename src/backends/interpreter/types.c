@@ -990,6 +990,7 @@ static Value check_object_type_generic(Value value, ObjectType *object_type,
             // Field not present - check if it's optional
             if (field_optional) {
                 // Add field with default value or null
+                object_unshare_shape(obj);
                 if (obj->num_fields >= obj->capacity) {
                     // SECURITY: Check for integer overflow before doubling capacity
                     if (obj->capacity > INT_MAX / 2) {
@@ -1064,6 +1065,7 @@ static Value check_object_type_generic(Value value, ObjectType *object_type,
                 // Optional method - provide default implementation if available
                 if (object_type->method_defaults[i]) {
                     // Add method with default implementation
+                    object_unshare_shape(obj);
                     if (obj->num_fields >= obj->capacity) {
                         // SECURITY: Check for integer overflow before doubling capacity
                         if (obj->capacity > INT_MAX / 2) {
