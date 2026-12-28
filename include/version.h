@@ -9,14 +9,15 @@
 #define HEMLOCK_VERSION_H
 
 #define HEMLOCK_VERSION_MAJOR 2
-#define HEMLOCK_VERSION_MINOR 18
+#define HEMLOCK_VERSION_MINOR 19
 #define HEMLOCK_VERSION_PATCH 0
 
-#define HEMLOCK_VERSION "2.18.0"
+#define HEMLOCK_VERSION "2.19.0"
 #define HEMLOCK_VERSION_STRING "Hemlock v" HEMLOCK_VERSION
 
 /*
  * Version history:
+ *   2.19.0 - Embedding API for running Hemlock inside a host program (include/hemlock_embed.h, make embed); WebSocket transport moved from 10ms polling to condvar wakeups with shared lws transport (RTT ~10ms -> ~40us) and concurrency/timeout fixes (#728); runtime UAF/leak fixes, socket send/close safety, apply() dispatch (#727); hemlockc codegen and compiler performance work (#729); compiled dynamic-call parameter type checks for buffer/array/ptr and module functions (#734); block-scoped closure capture fixes (#725); symlinked hem_modules packages load correctly (#726); f32 arithmetic precision (#718), kill() error parity (#692), macOS Homebrew include-path fallbacks; ch.send() ownership docs (#717).
  *   2.18.0 - Object entries()/values() parity, chainable array sort()/reverse()/fill(), operand type-error conversion hints, and file-I/O docs (#710); WebSocket thread safety, message reassembly, queued accepts, and concurrent close/recv/send/accept lifetime hardening plus HTTP/streaming lws lifecycle serialization and IPv6/EOF socket parity (#711, #715); compiler/interpreter parity fixes across unboxing, closures, modules, FFI, and I/O (#714); shared-AST IC race, >32-binding double-free, top-level defer UAF, and wide-call stack overflow fixes (#713); hemlockc block-scoped let shadowing fix and interpreter worker-task drain on shutdown (#712).
  *   2.17.1 - Security and performance hardening: interpreter ASCII string fast paths, O(N) UTF-8 for-in iteration, object hash maintained on bracket assignment, and C hardening for shell quoting, HTTP SSL init race, and allocations.
  *   2.17.0 - Security, memory-safety, parity, thread-safety, and performance hardening release: full --sandbox parity across compiled filesystem, HTTP/WebSocket, DNS, FFI dlopen, signals, dup2, and mmap plus dangling-symlink rejection; array.filter/sort/unshift/insert and ECDSA key memory-safety fixes; core compiler/interpreter parity fixes (for-loop dynamic/float bounds, const type annotations, match field-existence checks, u64 shift inference, define validation/conversion, runtime enum expressions, temp shadowing, 0-arg channel(), 1-arg detach(fn), pointer arithmetic, string replace/repeat, HTTP CRLF/over-read validation); synchronized runtime type/enum/FFI registries, atomic char_length, safe signal release ordering, and defer setjmp volatile marking; O(N^2) eliminations in object hashing, JSON parsing/serialization (including shared DAGs), string length/ASCII indexing, and stdlib encoding.
