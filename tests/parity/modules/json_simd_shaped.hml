@@ -1,0 +1,110 @@
+// Test SIMD JSON scanning, shared HmlObjShape copy-on-write, fast visited set,
+// fast integer parsing, and O(N) json.pretty() across both backends.
+import { parse, stringify, pretty } from "@stdlib/json";
+
+// 1. Homogeneous array of >8-field objects (exercises shared HmlObjShape + hash table)
+let parts = [];
+for (let i = 0; i < 40; i++) {
+    parts.push(
+        `{"id":${i},"name":"user_${i}","email":"u${i}@example.com","role":"member","score":${i * 10},"rank":${i + 1},"active":true,"region":"us-east-1","tier":2,"note":"plain ascii string longer than sixteen bytes ${i}"}`
+    );
+}
+let payload = "[" + parts.join(",") + "]";
+let rows = parse(payload);
+print(rows.length);
+print(rows[0].name + ":" + rows[0].score + ":" + rows[0].region);
+print(rows[39].name + ":" + rows[39].score + ":" + rows[39].tier);
+
+// 2. Copy-on-write safety on shared shapes:
+//    - mutating existing field on rows[0] must not affect rows[1]
+//    - adding a new field on rows[1] must unshare without affecting rows[2]
+//    - deleting a field on rows[2] must unshare without affecting rows[3]
+//    - free() on rows[4] must release shared shape cleanly without corrupting siblings
+rows[0].score = 9999;
+rows[1].extra = "added_field";
+let del_ok = rows[2].delete("rank");
+let del_miss = rows[2].delete("nonexistent");
+free(rows[4]);
+
+print(rows[0].score);
+print(rows[1].score);
+print(rows[1].extra);
+print(rows[2].has("extra"));
+print(del_ok);
+print(del_miss);
+print(rows[2].has("rank"));
+print(rows[3].has("rank"));
+print(rows[3].rank);
+print(rows[5].name + ":" + rows[5].rank);
+
+// 3. Schema drift mid-array: missing key, extra key, reordered keys, empty object, escaped key
+let drift_json = "[" +
+    "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9}," +
+    "{\"a\":10,\"b\":20,\"c\":30,\"d\":40,\"e\":50,\"f\":60,\"g\":70,\"h\":80,\"i\":90}," +
+    "{\"a\":100,\"b\":200}," +
+    "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10}," +
+    "{\"b\":2,\"a\":1}," +
+    "{}," +
+    "{\"k\\\"1\":42,\"k\\n2\":\"v\\t\\u0041\\uD83D\\uDE00\"}" +
+"]";
+let drift = parse(drift_json);
+print(drift.length);
+print(drift[1].i);
+print(drift[2].b);
+print(drift[2].has("c"));
+print(drift[3].j);
+print(drift[4].a + drift[4].b);
+print(drift[5].keys().length);
+print(drift[6]["k\"1"]);
+print(drift[6]["k\n2"]);
+
+// 4. Long strings (>64 bytes) with and without escapes + SIMD whitespace
+let ws = "   \t\r\n                ";
+let long_plain = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+let long_esc = "0123456789abcdef\"quote\"0123456789abcdef\\slash\\0123456789abcdef\n\t\r\x01end";
+let obj_str = parse(ws + "{\"p\":" + stringify(long_plain) + "," + ws + "\"e\":" + stringify(long_esc) + "}" + ws);
+print(obj_str.p == long_plain);
+print(obj_str.e == long_esc);
+
+// 5. Fast integer parsing edge cases (0, -0, small/large i32, i64, INT64_MAX/MIN, floats)
+let nums = parse("[0, -0, 1, -1, 42, -2147483648, 2147483647, 2147483648, -2147483649, 9223372036854775807, -9223372036854775808, 1.5, -0.25, 1e10]");
+print(nums[0]);
+print(nums[1]);
+print(nums[5]);
+print(nums[6]);
+print(nums[7]);
+print(nums[8]);
+print(nums[9]);
+print(nums[10]);
+print(nums[11]);
+print(nums[12]);
+
+// 6. Deep nesting (>20 levels, promotes HmlJsonVisitedSet from inline to hash table) + cycle detection
+let deep = { v: 1 };
+for (let i = 0; i < 24; i++) {
+    deep = { next: deep };
+}
+let deep_s = stringify(deep);
+let deep_back = parse(deep_s);
+let cur = deep_back;
+for (let i = 0; i < 24; i++) {
+    cur = cur.next;
+}
+print(cur.v);
+
+let cyc = { a: 1 };
+cyc.self_ref = cyc;
+try {
+    stringify(cyc);
+    print("FAIL: cycle not detected");
+} catch (e) {
+    print("cycle caught");
+}
+cyc.self_ref = null;
+
+// 7. O(N) pretty() with default spaces, custom indent, strings with escapes, empty containers
+let sample = { name: "hemlock", nums: [1, 2, 3], empty_arr: [], empty_obj: {}, nested: { ok: true, msg: "hi\n\"there\"" } };
+let p2 = pretty(sample, 2);
+print(p2);
+let rt = parse(p2);
+print(rt.name + ":" + rt.nested.msg);

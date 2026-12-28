@@ -113,6 +113,7 @@ typedef struct {
 
 // Forward declaration for FieldEntry (full definition after Value)
 typedef struct FieldEntry FieldEntry;
+struct HmlObjShape;
 
 // Object struct (JavaScript-style object)
 typedef struct {
@@ -126,6 +127,7 @@ typedef struct {
     int *hash_table;     // Array of field indices, -1 = empty slot
     int hash_capacity;   // Size of hash table (usually 2x num_fields)
     int is_pooled;       // If true, struct + fields came from object pool (don't free them)
+    struct HmlObjShape *shape; // Non-NULL when field names & hash_table are borrowed from shared shape
 } Object;
 
 // Function struct (user-defined function)

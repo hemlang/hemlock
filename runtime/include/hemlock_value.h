@@ -162,6 +162,9 @@ typedef struct HmlFieldEntry {
     HmlValue value;         // Field value
 } HmlFieldEntry;
 
+// Forward declaration for shared object shape (defined in src/shared/obj_shape.h)
+struct HmlObjShape;
+
 // Object struct (JavaScript-style)
 struct HmlObject {
     char *type_name;        // NULL for anonymous
@@ -174,6 +177,7 @@ struct HmlObject {
     // Hash table for O(1) field lookup (lazy initialization)
     int *hash_table;        // Maps hash slots to field indices (-1 = empty)
     int hash_capacity;      // Size of hash table (0 = not initialized)
+    struct HmlObjShape *shape; // Non-NULL when field names & hash_table are borrowed from shared shape
 };
 
 // Function struct (user-defined or closure)

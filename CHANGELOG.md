@@ -5,6 +5,12 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Performance
+
+- **JSON SIMD scanning, shared object shapes, and O(N) pretty-printing**: added SSE2/NEON/portable vectorized JSON whitespace, string-end, and escape scanning (`src/shared/json_simd.h`), zero-allocation fast integer parsing for ≤18 digits, stack-inline + hash-backed cycle detection (`HmlJsonVisitedSet`), single-allocation SSO string parsing in the compiled runtime, refcounted copy-on-write shared shapes (`HmlObjShape`) for homogeneous JSON object arrays in both backends, and O(N) chunked `json.pretty()`.
+
 ## [2.18.0] - 2026-12-08
 
 ### Added

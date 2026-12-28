@@ -1,6 +1,7 @@
 #include "hemlock_alloc.h"
 #include "hemlock_compat.h"  // flockfile/funlockfile on Windows
 #include "internal.h"
+#include "shared/obj_shape.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -61,6 +62,7 @@ static Object* obj_pool_alloc(int initial_capacity) {
         obj->hash_table = NULL;
         obj->hash_capacity = 0;
         obj->is_pooled = 1;
+        obj->shape = NULL;
         return obj;
     }
     pthread_mutex_unlock(&obj_pool.mutex);
@@ -160,6 +162,7 @@ static void fn_pool_return(Function *fn) {
 // Pooled objects have fields pointing to static storage that cannot be realloc'd.
 
 FieldEntry* object_grow_fields(Object *obj, int new_capacity) {
+    object_unshare_shape(obj);
     if (obj->is_pooled && obj_is_pooled(obj)) {
         int idx = (int)(obj - &obj_pool.objects[0]);
         if (obj->fields == obj_pool.fields_storage[idx]) {
@@ -775,8 +778,25 @@ void function_release(Function *fn) {
 #include "shared/hash.h"
 #define djb2_hash hml_hash_string
 
+void object_unshare_shape(Object *obj) {
+    if (!obj || !obj->shape) return;
+    HmlObjShape *shape = obj->shape;
+    for (int i = 0; i < obj->num_fields; i++) {
+        obj->fields[i].name = hml_xstrdup(obj->fields[i].name);
+    }
+    if (obj->hash_table && obj->hash_capacity > 0) {
+        size_t ht_bytes = sizeof(int) * (size_t)obj->hash_capacity;
+        int *ht_copy = hml_xmalloc(ht_bytes);
+        memcpy(ht_copy, obj->hash_table, ht_bytes);
+        obj->hash_table = ht_copy;
+    }
+    obj->shape = NULL;
+    hml_obj_shape_release(shape);
+}
+
 // Rebuild hash table with power-of-two capacity (load factor <= 0.7)
 static void object_hash_rebuild(Object *obj) {
+    object_unshare_shape(obj);
     int new_capacity = 16;
     while (new_capacity < obj->num_fields * 2 && new_capacity <= INT_MAX / 2) {
         new_capacity *= 2;
@@ -911,6 +931,7 @@ int object_validate_ic(Object *obj, int cached_idx, const char *name) {
 // Grows the hash table if load factor is too high
 // Returns the field index on success
 int object_hash_insert(Object *obj, const char *name, int field_index) {
+    object_unshare_shape(obj);
     // If no hash table yet, build it (includes the new field since it's already in fields array)
     if (!obj->hash_table || obj->hash_capacity == 0) {
         object_hash_rebuild(obj);
@@ -973,6 +994,7 @@ Object* object_new(char *type_name, int initial_capacity) {
     obj->hash_table = NULL;
     obj->hash_capacity = 0;
     obj->is_pooled = 0;
+    obj->shape = NULL;
 
     return obj;
 }
@@ -1749,10 +1771,20 @@ static void object_free_internal(Object *obj, VisitedSet *visited) {
 
     // Free object contents (using unified field storage)
     if (obj->type_name) free(obj->type_name);
-    for (int i = 0; i < obj->num_fields; i++) {
-        free(obj->fields[i].name);
-        // Release field values (decrements ref_counts)
-        value_release(obj->fields[i].value);
+    if (obj->shape) {
+        for (int i = 0; i < obj->num_fields; i++) {
+            value_release(obj->fields[i].value);
+        }
+        hml_obj_shape_release(obj->shape);
+        obj->shape = NULL;
+        obj->hash_table = NULL;
+        obj->hash_capacity = 0;
+    } else {
+        for (int i = 0; i < obj->num_fields; i++) {
+            free(obj->fields[i].name);
+            // Release field values (decrements ref_counts)
+            value_release(obj->fields[i].value);
+        }
     }
 
     if (obj->is_pooled) {

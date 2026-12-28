@@ -1,6 +1,7 @@
 #include "hemlock_alloc.h"
 #include "json_number.h"
 #include "json_string.h"
+#include "obj_shape.h"
 #include <math.h>
 #include "internal.h"
 #include <stdarg.h>
@@ -181,16 +182,16 @@ static int serialize_to_buffer(Value val, HmlJsonBuffer *buf, SerializeVisitedSe
 
                 // Field value
                 if (!serialize_to_buffer(obj->fields[i].value, buf, visited, ctx)) {
-                    visited->count--;
+                    hml_json_visited_pop(visited, obj);
                     return 0;
                 }
             }
 
             if (!jbuf_append_char(buf, '}')) {
-                visited->count--;
+                hml_json_visited_pop(visited, obj);
                 goto alloc_fail;
             }
-            visited->count--;
+            hml_json_visited_pop(visited, obj);
             return 1;
         }
         case VAL_ARRAY: {
@@ -204,29 +205,29 @@ static int serialize_to_buffer(Value val, HmlJsonBuffer *buf, SerializeVisitedSe
             if (!serialize_visited_add(visited, (Object*)arr)) goto alloc_fail;
 
             if (!jbuf_append_char(buf, '[')) {
-                visited->count--;
+                hml_json_visited_pop(visited, (void*)arr);
                 goto alloc_fail;
             }
 
             for (int i = 0; i < arr->length; i++) {
                 if (i > 0) {
                     if (!jbuf_append_char(buf, ',')) {
-                        visited->count--;
+                        hml_json_visited_pop(visited, (void*)arr);
                         goto alloc_fail;
                     }
                 }
 
                 if (!serialize_to_buffer(arr->elements[i], buf, visited, ctx)) {
-                    visited->count--;
+                    hml_json_visited_pop(visited, (void*)arr);
                     return 0;
                 }
             }
 
             if (!jbuf_append_char(buf, ']')) {
-                visited->count--;
+                hml_json_visited_pop(visited, (void*)arr);
                 goto alloc_fail;
             }
-            visited->count--;
+            hml_json_visited_pop(visited, (void*)arr);
             return 1;
         }
         default:
@@ -242,41 +243,20 @@ alloc_fail:
 // ========== SERIALIZATION VISITED SET ==========
 
 void serialize_visited_init(SerializeVisitedSet *set) {
-    set->capacity = 16;
-    set->count = 0;
-    set->visited = hml_xmalloc(sizeof(Object*) * set->capacity);
+    hml_json_visited_init(set);
 }
 
 int serialize_visited_contains(SerializeVisitedSet *set, Object *obj) {
-    for (int i = 0; i < set->count; i++) {
-        if (set->visited[i] == obj) {
-            return 1;
-        }
-    }
-    return 0;
+    return hml_json_visited_contains(set, (void*)obj);
 }
 
 // Returns 1 on success, 0 on allocation failure
 int serialize_visited_add(SerializeVisitedSet *set, Object *obj) {
-    if (set->count >= set->capacity) {
-        // SECURITY: Check for integer overflow before doubling capacity
-        if (set->capacity > INT_MAX / 2) {
-            return 0;  // Would overflow
-        }
-        int new_capacity = set->capacity * 2;
-        Object **new_visited = realloc(set->visited, sizeof(Object*) * new_capacity);
-        if (!new_visited) {
-            return 0;  // Allocation failure
-        }
-        set->visited = new_visited;
-        set->capacity = new_capacity;
-    }
-    set->visited[set->count++] = obj;
-    return 1;
+    return hml_json_visited_push(set, (void*)obj);
 }
 
 void serialize_visited_free(SerializeVisitedSet *set) {
-    free(set->visited);
+    hml_json_visited_free(set);
 }
 
 // Helper to escape strings for JSON (legacy - kept for compatibility)
@@ -334,13 +314,10 @@ char* serialize_value(Value val, SerializeVisitedSet *visited, ExecutionContext 
     return buf.data;
 }
 
-// Optimized whitespace skip
+// SIMD-accelerated whitespace skip
 void json_skip_whitespace(JSONParser *p) {
-    const char *s = p->input + p->pos;
-    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') {
-        s++;
-    }
-    p->pos = s - p->input;
+    const char *s = hml_json_skip_ws(p->input + p->pos, p->input + p->len);
+    p->pos = (int)(s - p->input);
 }
 
 static int json_hex_value(char c) {
@@ -361,49 +338,55 @@ static int json_parse_hex4(const char *s, uint32_t *out) {
     return 1;
 }
 
-// Optimized string parsing - scan first to get length, handle escapes efficiently
-Value json_parse_string(JSONParser *p, ExecutionContext *ctx) {
+// Shared raw string decoder for both JSON string values and object keys.
+// Returns NULL on error (exception set on ctx).
+static char *interp_json_parse_string_raw(JSONParser *p, ExecutionContext *ctx,
+                                          size_t *out_len, size_t *out_cap,
+                                          const char **raw_span_out, size_t *raw_span_len_out) {
     if (p->input[p->pos] != '"') {
-        return throw_runtime_error(ctx, "Expected '\"' in JSON");
+        throw_runtime_error(ctx, "Expected '\"' in JSON");
+        return NULL;
     }
+    const char *quote_start = p->input + p->pos;
     p->pos++;  // skip opening quote
 
     const char *start = p->input + p->pos;
-    const char *s = start;
-
-    // Fast path: scan for end quote and check if we need escape handling
+    const char *input_end = p->input + p->len;
     int has_escapes = 0;
-    while (*s != '"' && *s != '\0') {
-        if (*s == '\\') {
-            has_escapes = 1;
-            s++;
-            if (*s) s++;
-        } else {
-            s++;
-        }
+    const char *s = hml_json_scan_str_end(start, input_end, &has_escapes);
+
+    if (s >= input_end || *s != '"') {
+        throw_runtime_error(ctx, "Unterminated string in JSON");
+        return NULL;
     }
 
-    if (*s != '"') {
-        return throw_runtime_error(ctx, "Unterminated string in JSON");
-    }
-
-    size_t raw_len = s - start;
+    size_t raw_len = (size_t)(s - start);
 
     if (!has_escapes) {
-        // Fast path: no escapes, direct copy - use val_string_take to avoid double allocation
         char *buf = hml_xmalloc(raw_len + 1);
         memcpy(buf, start, raw_len);
         buf[raw_len] = '\0';
-        p->pos += raw_len + 1;  // +1 for closing quote
-        return val_string_take(buf, raw_len, raw_len + 1);
+        p->pos += (int)(raw_len + 1);
+        if (out_len) *out_len = raw_len;
+        if (out_cap) *out_cap = raw_len + 1;
+        if (raw_span_out) {
+            *raw_span_out = quote_start;
+            *raw_span_len_out = raw_len + 2;
+        }
+        return buf;
     }
 
-    // Slow path: handle escapes
-    char *buf = hml_xmalloc(raw_len + 1);  // Can't be larger than raw
+    if (raw_span_out) {
+        *raw_span_out = NULL;
+        *raw_span_len_out = 0;
+    }
+
+    const char *end = s;
+    char *buf = hml_xmalloc(raw_len + 1);
     char *out = buf;
     s = start;
 
-    while (*s != '"') {
+    while (s < end) {
         if (*s == '\\') {
             s++;
             switch (*s) {
@@ -417,38 +400,30 @@ Value json_parse_string(JSONParser *p, ExecutionContext *ctx) {
                 case '/': *out++ = '/'; break;
                 case 'u': {
                     const char *hex_start = s + 1;
-                    if (!hex_start[0] || !hex_start[1] || !hex_start[2] || !hex_start[3]) {
-                        free(buf);
-                        return throw_runtime_error(ctx, "Invalid Unicode escape in JSON string");
-                    }
-
                     uint32_t codepoint = 0;
-                    if (!json_parse_hex4(hex_start, &codepoint)) {
+                    if (end - hex_start < 4 || !json_parse_hex4(hex_start, &codepoint)) {
                         free(buf);
-                        return throw_runtime_error(ctx, "Invalid Unicode escape in JSON string");
+                        throw_runtime_error(ctx, "Invalid Unicode escape in JSON string");
+                        return NULL;
                     }
 
                     if (codepoint >= 0xD800 && codepoint <= 0xDBFF) {
                         const char *pair_start = hex_start + 4;
-                        if (pair_start[0] != '\\' || pair_start[1] != 'u') {
-                            free(buf);
-                            return throw_runtime_error(ctx, "Invalid Unicode surrogate pair in JSON string");
-                        }
-
                         uint32_t low_surrogate = 0;
-                        if (!pair_start[2] || !pair_start[3] || !pair_start[4] || !pair_start[5] ||
+                        if (end - pair_start < 6 || pair_start[0] != '\\' || pair_start[1] != 'u' ||
                             !json_parse_hex4(pair_start + 2, &low_surrogate) ||
                             low_surrogate < 0xDC00 || low_surrogate > 0xDFFF) {
                             free(buf);
-                            return throw_runtime_error(ctx, "Invalid Unicode surrogate pair in JSON string");
+                            throw_runtime_error(ctx, "Invalid Unicode surrogate pair in JSON string");
+                            return NULL;
                         }
-
                         codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + (low_surrogate - 0xDC00);
                         s = pair_start + 5;
                     } else {
                         if (codepoint >= 0xDC00 && codepoint <= 0xDFFF) {
                             free(buf);
-                            return throw_runtime_error(ctx, "Invalid Unicode surrogate pair in JSON string");
+                            throw_runtime_error(ctx, "Invalid Unicode surrogate pair in JSON string");
+                            return NULL;
                         }
                         s = hex_start + 3;
                     }
@@ -469,13 +444,15 @@ Value json_parse_string(JSONParser *p, ExecutionContext *ctx) {
                         *out++ = (char)(0x80 | (codepoint & 0x3F));
                     } else {
                         free(buf);
-                        return throw_runtime_error(ctx, "Invalid Unicode code point in JSON string");
+                        throw_runtime_error(ctx, "Invalid Unicode code point in JSON string");
+                        return NULL;
                     }
                     break;
                 }
                 default:
                     free(buf);
-                    return throw_runtime_error(ctx, "Invalid escape sequence in JSON string");
+                    throw_runtime_error(ctx, "Invalid escape sequence in JSON string");
+                    return NULL;
             }
             s++;
         } else {
@@ -484,10 +461,18 @@ Value json_parse_string(JSONParser *p, ExecutionContext *ctx) {
     }
 
     *out = '\0';
-    p->pos = (s - p->input) + 1;  // +1 for closing quote
+    p->pos = (int)((s - p->input) + 1);
+    if (out_len) *out_len = (size_t)(out - buf);
+    if (out_cap) *out_cap = raw_len + 1;
+    return buf;
+}
 
-    // Use val_string_take to avoid double allocation
-    return val_string_take(buf, out - buf, raw_len + 1);
+// Optimized string parsing with SIMD fast path
+Value json_parse_string(JSONParser *p, ExecutionContext *ctx) {
+    size_t len = 0, cap = 0;
+    char *buf = interp_json_parse_string_raw(p, ctx, &len, &cap, NULL, NULL);
+    if (!buf) return val_null();
+    return val_string_take(buf, len, cap);
 }
 
 // Optimized number parsing - parse directly without allocation
@@ -507,56 +492,76 @@ Value json_parse_number(JSONParser *p, ExecutionContext *ctx) {
     }
 }
 
-Value json_parse_object(JSONParser *p, ExecutionContext *ctx) {
-    if (p->input[p->pos] != '{') {
-        return throw_runtime_error(ctx, "Expected '{' in JSON");
+#define INTERP_JSON_SHAPE_MAX_FIELDS 64
+
+typedef struct {
+    int valid;
+    int num_fields;
+    const char *raw_keys[INTERP_JSON_SHAPE_MAX_FIELDS];
+    size_t raw_key_lens[INTERP_JSON_SHAPE_MAX_FIELDS];
+    char *names[INTERP_JSON_SHAPE_MAX_FIELDS];
+    HmlObjShape *shared;
+} InterpJsonObjShape;
+
+static void interp_json_cleanup_fields(FieldEntry *fields, int num_fields) {
+    for (int i = 0; i < num_fields; i++) {
+        free(fields[i].name);
+        value_release(fields[i].value);
     }
-    p->pos++;  // skip opening brace
+    free(fields);
+}
 
-    int capacity = 32;
-    FieldEntry *fields = hml_xmalloc(sizeof(FieldEntry) * (size_t)capacity);
-    int num_fields = 0;
+static void interp_json_cleanup_shaped_fields(FieldEntry *fields, int num_fields) {
+    for (int i = 0; i < num_fields; i++) {
+        value_release(fields[i].value);
+    }
+    free(fields);
+}
 
-    json_skip_whitespace(p);
+static Value interp_json_finish_object(FieldEntry *fields, int num_fields, int capacity,
+                                       HmlObjShape *shared_shape) {
+    Object *obj = hml_xmalloc(sizeof(Object));
+    obj->fields = fields;
+    obj->num_fields = num_fields;
+    obj->capacity = capacity;
+    obj->type_name = NULL;
+    obj->ref_count = 1;
+    atomic_store(&obj->freed, 0);
+    obj->hash_table = NULL;
+    obj->hash_capacity = 0;
+    obj->is_pooled = 0;
+    obj->shape = NULL;
+    if (shared_shape) {
+        hml_obj_shape_retain(shared_shape);
+        obj->shape = shared_shape;
+        obj->hash_table = shared_shape->hash_table;
+        obj->hash_capacity = shared_shape->hash_capacity;
+    } else if (num_fields > 8) {
+        object_hash_build(obj);
+    }
+    return val_object(obj);
+}
 
-    // Handle empty object
-    if (p->input[p->pos] == '}') {
-        p->pos++;
-        Object *obj = hml_xmalloc(sizeof(Object));
-        obj->fields = fields;
-        obj->num_fields = 0;
-        obj->capacity = capacity;
-        obj->type_name = NULL;
-        obj->ref_count = 1;  // Start with 1 - caller owns the first reference
-        atomic_store(&obj->freed, 0);  // Not freed
-        obj->hash_table = NULL;  // No hash table for empty objects
-        obj->hash_capacity = 0;
-        obj->is_pooled = 0;  // Heap-allocated, not from the object pool
-        return val_object(obj);
+static Value interp_json_parse_object_tail(JSONParser *p, ExecutionContext *ctx,
+                                           FieldEntry *fields, int num_fields, int capacity,
+                                           InterpJsonObjShape *learn_shape) {
+    int can_learn = (learn_shape != NULL);
+    if (can_learn) {
+        learn_shape->valid = 0;
+        learn_shape->num_fields = 0;
+        learn_shape->shared = NULL;
     }
 
     while (p->input[p->pos] != '}' && p->input[p->pos] != '\0') {
-        // Grow the fields array if needed. SECURITY: a JSON object may contain
-        // any number of keys; this array previously had a hardcoded capacity of
-        // 32 and was never grown, so the 33rd key overflowed the heap buffer
-        // with attacker-controlled data. Guard the doubling against overflow.
         if (num_fields >= capacity) {
-            if (capacity > INT_MAX / 2) {
-                for (int i = 0; i < num_fields; i++) {
-                    free(fields[i].name);
-                    value_release(fields[i].value);
-                }
-                free(fields);
+            if (capacity > INT_MAX / 2 / (int)sizeof(FieldEntry)) {
+                interp_json_cleanup_fields(fields, num_fields);
                 return throw_runtime_error(ctx, "JSON object has too many fields");
             }
-            capacity *= 2;
+            capacity = capacity > 0 ? capacity * 2 : 8;
             FieldEntry *new_fields = realloc(fields, sizeof(FieldEntry) * (size_t)capacity);
             if (!new_fields) {
-                for (int i = 0; i < num_fields; i++) {
-                    free(fields[i].name);
-                    value_release(fields[i].value);
-                }
-                free(fields);
+                interp_json_cleanup_fields(fields, num_fields);
                 return throw_runtime_error(ctx, "Out of memory parsing JSON object");
             }
             fields = new_fields;
@@ -564,123 +569,188 @@ Value json_parse_object(JSONParser *p, ExecutionContext *ctx) {
 
         json_skip_whitespace(p);
 
-        // Parse field name (must be a string)
-        Value name_val = json_parse_string(p, ctx);
-        if (ctx->exception_state.is_throwing) {
-            // Clean up and propagate error
-            for (int i = 0; i < num_fields; i++) {
-                free(fields[i].name);
-                value_release(fields[i].value);
-            }
-            free(fields);
+        size_t key_len = 0;
+        const char *raw_span = NULL;
+        size_t raw_span_len = 0;
+        char *key_cstr = interp_json_parse_string_raw(
+            p, ctx, &key_len, NULL,
+            can_learn ? &raw_span : NULL,
+            can_learn ? &raw_span_len : NULL);
+        if (!key_cstr || ctx->exception_state.is_throwing) {
+            free(key_cstr);
+            interp_json_cleanup_fields(fields, num_fields);
             return val_null();
         }
-        // Grow the field array on demand (the initial 32 is only a hint).
-        if (num_fields >= capacity) {
-            if (capacity > INT_MAX / 2 / (int)sizeof(FieldEntry)) {
-                value_release(name_val);
-                for (int i = 0; i < num_fields; i++) {
-                    free(fields[i].name);
-                    value_release(fields[i].value);
-                }
-                free(fields);
-                return throw_runtime_error(ctx, "JSON object too large");
+
+        fields[num_fields].name = key_cstr;
+        if (can_learn) {
+            if (num_fields < INTERP_JSON_SHAPE_MAX_FIELDS && raw_span != NULL) {
+                learn_shape->raw_keys[num_fields] = raw_span;
+                learn_shape->raw_key_lens[num_fields] = raw_span_len;
+                learn_shape->names[num_fields] = key_cstr;
+            } else {
+                can_learn = 0;
             }
-            capacity *= 2;
-            FieldEntry *grown = realloc(fields, sizeof(FieldEntry) * capacity);
-            if (!grown) {
-                value_release(name_val);
-                for (int i = 0; i < num_fields; i++) {
-                    free(fields[i].name);
-                    value_release(fields[i].value);
-                }
-                free(fields);
-                return throw_runtime_error(ctx, "Out of memory in JSON parse");
-            }
-            fields = grown;
         }
-        fields[num_fields].name = hml_xstrdup(name_val.as.as_string->data);
-        value_release(name_val);  // Release the temporary string after copying
 
         json_skip_whitespace(p);
 
-        // Expect colon
         if (p->input[p->pos] != ':') {
-            // Clean up allocated memory before error
-            for (int i = 0; i < num_fields; i++) {
-                free(fields[i].name);
-                value_release(fields[i].value);
-            }
-            free(fields);
+            free(fields[num_fields].name);
+            interp_json_cleanup_fields(fields, num_fields);
             return throw_runtime_error(ctx, "Expected ':' in JSON object");
         }
         p->pos++;
 
         json_skip_whitespace(p);
 
-        // Parse field value
         fields[num_fields].value = json_parse_value(p, ctx);
         if (ctx->exception_state.is_throwing) {
-            // Clean up and propagate error
-            for (int i = 0; i < num_fields; i++) {
-                free(fields[i].name);
-                value_release(fields[i].value);
-            }
-            free(fields);
+            free(fields[num_fields].name);
+            interp_json_cleanup_fields(fields, num_fields);
             return val_null();
         }
         num_fields++;
 
         json_skip_whitespace(p);
 
-        // Check for comma
         if (p->input[p->pos] == ',') {
             p->pos++;
             json_skip_whitespace(p);
             if (p->input[p->pos] == '}') {
-                for (int i = 0; i < num_fields; i++) {
-                    free(fields[i].name);
-                    value_release(fields[i].value);
-                }
-                free(fields);
+                interp_json_cleanup_fields(fields, num_fields);
                 return throw_runtime_error(ctx, "Trailing comma in JSON object");
             }
         } else if (p->input[p->pos] != '}') {
-            // Clean up allocated memory
-            for (int i = 0; i < num_fields; i++) {
-                free(fields[i].name);
-                value_release(fields[i].value);
-            }
-            free(fields);
+            interp_json_cleanup_fields(fields, num_fields);
             return throw_runtime_error(ctx, "Expected ',' or '}' in JSON object");
         }
     }
 
     if (p->input[p->pos] != '}') {
-        // Clean up allocated memory
-        for (int i = 0; i < num_fields; i++) {
-            free(fields[i].name);
-            value_release(fields[i].value);
-        }
-        free(fields);
+        interp_json_cleanup_fields(fields, num_fields);
         return throw_runtime_error(ctx, "Unterminated object in JSON");
     }
-    p->pos++;  // skip closing brace
+    p->pos++;
 
-    Object *obj = hml_xmalloc(sizeof(Object));
-    obj->fields = fields;
-    obj->num_fields = num_fields;
-    obj->capacity = capacity;
-    obj->type_name = NULL;
-    obj->ref_count = 1;  // Start with 1 - caller owns the first reference
-    atomic_store(&obj->freed, 0);  // Not freed
-    obj->hash_table = NULL;
-    obj->hash_capacity = 0;
-    obj->is_pooled = 0;  // Heap-allocated, not from the object pool
-    if (num_fields > 8) {
-        object_hash_build(obj);
+    Value result = interp_json_finish_object(fields, num_fields, capacity, NULL);
+    if (can_learn && num_fields > 0) {
+        Object *tpl = result.as.as_object;
+        HmlObjShape *shared = hml_obj_shape_new(num_fields, learn_shape->names,
+                                                tpl->hash_table, tpl->hash_capacity);
+        if (shared) {
+            learn_shape->valid = 1;
+            learn_shape->num_fields = num_fields;
+            learn_shape->shared = shared;
+        }
     }
-    return val_object(obj);
+    return result;
+}
+
+static Value interp_json_parse_object_impl(JSONParser *p, ExecutionContext *ctx,
+                                           InterpJsonObjShape *learn_shape) {
+    if (p->input[p->pos] != '{') {
+        return throw_runtime_error(ctx, "Expected '{' in JSON");
+    }
+    p->pos++;
+
+    json_skip_whitespace(p);
+
+    if (p->input[p->pos] == '}') {
+        p->pos++;
+        int capacity = 4;
+        FieldEntry *fields = hml_xmalloc(sizeof(FieldEntry) * (size_t)capacity);
+        return interp_json_finish_object(fields, 0, capacity, NULL);
+    }
+
+    int capacity = 8;
+    FieldEntry *fields = hml_xmalloc(sizeof(FieldEntry) * (size_t)capacity);
+    return interp_json_parse_object_tail(p, ctx, fields, 0, capacity, learn_shape);
+}
+
+Value json_parse_object(JSONParser *p, ExecutionContext *ctx) {
+    return interp_json_parse_object_impl(p, ctx, NULL);
+}
+
+static Value interp_json_parse_object_shaped(JSONParser *p, ExecutionContext *ctx,
+                                             const InterpJsonObjShape *shape,
+                                             int *matched_out) {
+    p->pos++;
+    *matched_out = 1;
+
+    HmlObjShape *shared = shape->shared;
+    int capacity = shape->num_fields;
+    FieldEntry *fields = hml_xmalloc(sizeof(FieldEntry) * (size_t)capacity);
+    int num_fields = 0;
+
+    for (int k = 0; k < shape->num_fields; k++) {
+        json_skip_whitespace(p);
+
+        size_t rlen = shape->raw_key_lens[k];
+        if ((size_t)p->pos + rlen > p->len ||
+            memcmp(p->input + p->pos, shape->raw_keys[k], rlen) != 0) {
+            *matched_out = 0;
+            if (k == 0 && p->input[p->pos] == '}') {
+                p->pos++;
+                return interp_json_finish_object(fields, 0, capacity, NULL);
+            }
+            for (int j = 0; j < num_fields; j++) {
+                fields[j].name = hml_xstrdup(shared->names[j]);
+            }
+            return interp_json_parse_object_tail(p, ctx, fields, num_fields, capacity, NULL);
+        }
+        p->pos += (int)rlen;
+
+        json_skip_whitespace(p);
+        if (p->input[p->pos] != ':') {
+            interp_json_cleanup_shaped_fields(fields, num_fields);
+            return throw_runtime_error(ctx, "Expected ':' in JSON object");
+        }
+        p->pos++;
+
+        fields[k].name = shared->names[k];
+
+        json_skip_whitespace(p);
+        fields[k].value = json_parse_value(p, ctx);
+        if (ctx->exception_state.is_throwing) {
+            interp_json_cleanup_shaped_fields(fields, num_fields);
+            return val_null();
+        }
+        num_fields++;
+
+        json_skip_whitespace(p);
+        char sep = p->input[p->pos];
+        if (sep == ',') {
+            p->pos++;
+            json_skip_whitespace(p);
+            if (p->input[p->pos] == '}') {
+                interp_json_cleanup_shaped_fields(fields, num_fields);
+                return throw_runtime_error(ctx, "Trailing comma in JSON object");
+            }
+            if (k + 1 == shape->num_fields) {
+                *matched_out = 0;
+                for (int j = 0; j < num_fields; j++) {
+                    fields[j].name = hml_xstrdup(shared->names[j]);
+                }
+                return interp_json_parse_object_tail(p, ctx, fields, num_fields, capacity, NULL);
+            }
+        } else if (sep == '}') {
+            p->pos++;
+            if (k + 1 == shape->num_fields) {
+                return interp_json_finish_object(fields, num_fields, capacity, shared);
+            }
+            *matched_out = 0;
+            for (int j = 0; j < num_fields; j++) {
+                fields[j].name = hml_xstrdup(shared->names[j]);
+            }
+            return interp_json_finish_object(fields, num_fields, capacity, NULL);
+        } else {
+            interp_json_cleanup_shaped_fields(fields, num_fields);
+            return throw_runtime_error(ctx, "Expected ',' or '}' in JSON object");
+        }
+    }
+
+    return interp_json_finish_object(fields, num_fields, capacity, shared);
 }
 
 Value json_parse_array(JSONParser *p, ExecutionContext *ctx) {
@@ -699,13 +769,41 @@ Value json_parse_array(JSONParser *p, ExecutionContext *ctx) {
         return val_array(arr);
     }
 
+    InterpJsonObjShape shape;
+    shape.valid = 0;
+    shape.shared = NULL;
+    int shape_misses = 0;
+
     while (p->input[p->pos] != ']' && p->input[p->pos] != '\0') {
         json_skip_whitespace(p);
 
-        // Parse element value
-        Value element = json_parse_value(p, ctx);
+        Value element;
+        if (p->input[p->pos] == '{') {
+            if (p->depth >= HML_MAX_JSON_DEPTH) {
+                hml_obj_shape_release(shape.shared);
+                array_free(arr);
+                return throw_runtime_error(ctx, "JSON nesting too deep (max %d)", HML_MAX_JSON_DEPTH);
+            }
+            p->depth++;
+            if (arr->length == 0) {
+                element = interp_json_parse_object_impl(p, ctx, &shape);
+            } else if (shape.valid) {
+                int matched = 0;
+                element = interp_json_parse_object_shaped(p, ctx, &shape, &matched);
+                if (!matched && ++shape_misses >= 2) {
+                    shape.valid = 0;
+                    hml_obj_shape_release(shape.shared);
+                    shape.shared = NULL;
+                }
+            } else {
+                element = interp_json_parse_object_impl(p, ctx, NULL);
+            }
+            p->depth--;
+        } else {
+            element = json_parse_value(p, ctx);
+        }
         if (ctx->exception_state.is_throwing) {
-            // Error already set, free array and return
+            hml_obj_shape_release(shape.shared);
             array_free(arr);
             return val_null();
         }
@@ -719,21 +817,25 @@ Value json_parse_array(JSONParser *p, ExecutionContext *ctx) {
             p->pos++;
             json_skip_whitespace(p);
             if (p->input[p->pos] == ']') {
+                hml_obj_shape_release(shape.shared);
                 array_free(arr);
                 return throw_runtime_error(ctx, "Trailing comma in JSON array");
             }
         } else if (p->input[p->pos] != ']') {
+            hml_obj_shape_release(shape.shared);
             array_free(arr);
             return throw_runtime_error(ctx, "Expected ',' or ']' in JSON array");
         }
     }
 
     if (p->input[p->pos] != ']') {
+        hml_obj_shape_release(shape.shared);
         array_free(arr);
         return throw_runtime_error(ctx, "Unterminated array in JSON");
     }
     p->pos++;  // skip closing bracket
 
+    hml_obj_shape_release(shape.shared);
     return val_array(arr);
 }
 
@@ -927,6 +1029,9 @@ Value call_object_method(Object *obj, const char *method, Value *args, int num_a
         if (found_index == -1) {
             return val_bool(0);  // Field not found, return false
         }
+
+        // Materialize private names & hash table before structural mutation
+        object_unshare_shape(obj);
 
         // Release the value being deleted
         VALUE_RELEASE(obj->fields[found_index].value);
