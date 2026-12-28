@@ -466,6 +466,7 @@ int hemlock_context_set(int handle, const char *varname, const char *json) {
     /* Parse the JSON value */
     JSONParser jp;
     jp.input = json;
+    jp.len   = strlen(json);
     jp.pos   = 0;
     jp.depth = 0;
 

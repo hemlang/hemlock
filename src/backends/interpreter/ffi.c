@@ -1307,7 +1307,10 @@ static void ffi_callback_handler(ffi_cif *cif, void *ret, void **args, void *use
     }
 
     // Execute the Hemlock function body
+    int saved_overflow_wrap = ctx->overflow_wrap;
+    ctx->overflow_wrap = fn->overflow_wrap;
     eval_stmt(fn->body, func_env, ctx);
+    ctx->overflow_wrap = saved_overflow_wrap;
 
     // Handle return value
     if (ctx->return_state.is_returning && cb->hemlock_return != NULL && cb->hemlock_return->kind != TYPE_VOID) {

@@ -47,4 +47,8 @@ int has_noinline_annotation(Annotation **annotations, int count);
 // Get @budget(max_allocs = N) / @budget(N) limit; returns -1 if absent.
 int64_t get_budget_max_allocs(Annotation **annotations, int count);
 
+// Overflow mode from @overflow(wrap) / @overflow(checked):
+// returns 1 for wrap, 0 for checked or absent.
+int get_overflow_mode(Annotation **annotations, int count);
+
 #endif // HEMLOCK_ANNOTATIONS_H

@@ -1,0 +1,129 @@
+// Parity test for @overflow(wrap) and @overflow(checked) annotations.
+
+@overflow(wrap)
+fn wrap_i32_add(a: i32, b: i32): i32 {
+    return a + b;
+}
+
+@overflow("wrap")
+fn wrap_i32_sub(a: i32, b: i32): i32 {
+    return a - b;
+}
+
+@overflow(wrap)
+fn wrap_i32_mul(a: i32, b: i32): i32 {
+    return a * b;
+}
+
+@overflow(wrap)
+fn wrap_i32_neg(a: i32): i32 {
+    return -a;
+}
+
+@overflow(wrap)
+fn wrap_i64_ops(): i64 {
+    let max64: i64 = 9223372036854775807;
+    let a: i64 = max64 + 1;
+    let b: i64 = a - 1;
+    let c: i64 = -a;
+    let d: i64 = max64 * 2;
+    return a + b + c + d;
+}
+
+@overflow(wrap)
+fn wrap_unboxed_loop(): i32 {
+    let acc: i32 = 2147483640;
+    for (let i: i32 = 0; i < 16; i += 1) {
+        acc = acc + 3;
+    }
+    return acc;
+}
+
+@overflow(wrap)
+fn wrap_boxed_dynamic(a, b) {
+    return (a + b) * 2;
+}
+
+@overflow(checked)
+fn explicit_checked_add(a: i32, b: i32): i32 {
+    return a + b;
+}
+
+fn default_checked_add(a: i32, b: i32): i32 {
+    return a + b;
+}
+
+@overflow(wrap)
+fn wrap_calls_checked(a: i32, b: i32): i32 {
+    return default_checked_add(a, b);
+}
+
+@overflow(wrap)
+fn wrap_div_zero(a: i32, b: i32) {
+    return a / b;
+}
+
+@overflow(wrap)
+fn wrap_mod_min(a: i32, b: i32): i32 {
+    return a % b;
+}
+
+fn test_nested_wrap_closure(): i32 {
+    @overflow(wrap)
+    fn local_wrap(x: i32): i32 {
+        return x + 1;
+    }
+    return local_wrap(2147483647);
+}
+
+// 1. i32 wrap operations
+print(wrap_i32_add(2147483647, 1));
+print(wrap_i32_sub(-2147483648, 1));
+print(wrap_i32_mul(100000, 100000));
+print(wrap_i32_neg(-2147483648));
+
+// 2. i64 wrap operations
+print(wrap_i64_ops());
+
+// 3. Unboxed loop wrap
+print(wrap_unboxed_loop());
+
+// 4. Dynamic boxed wrap
+print(wrap_boxed_dynamic(2147483647, 1));
+
+// 5. Nested @overflow(wrap) local function inside checked caller
+print(test_nested_wrap_closure());
+
+// 6. @overflow(checked) throws
+let caught1 = false;
+try {
+    let _ = explicit_checked_add(2147483647, 1);
+} catch (e) {
+    caught1 = true;
+}
+print(caught1);
+
+// 7. Calling checked helper from inside @overflow(wrap) still throws
+let caught2 = false;
+try {
+    let _ = wrap_calls_checked(2147483647, 1);
+} catch (e) {
+    caught2 = true;
+}
+print(caught2);
+
+// 8. Division by zero still throws inside @overflow(wrap)
+let caught3 = false;
+try {
+    let _ = wrap_div_zero(10, 0);
+} catch (e) {
+    caught3 = true;
+}
+print(caught3);
+
+// 9. INT32_MIN % -1 does not trap
+print(wrap_mod_min(-2147483648, -1));
+
+// 10. Indirect first-class call to top-level @overflow(wrap) function
+let fp = wrap_i32_add;
+print(fp(2147483647, 1));

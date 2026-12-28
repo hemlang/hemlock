@@ -223,6 +223,7 @@ ExecutionContext* exec_context_new(void) {
     ctx->profiler = NULL;                             // Profiler disabled by default
     ctx->current_source_file = NULL;                  // Set before builtin calls
     ctx->current_line = 0;
+    ctx->overflow_wrap = 0;
     call_stack_init(&ctx->call_stack);
     defer_stack_init(&ctx->defer_stack);
     return ctx;

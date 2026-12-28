@@ -185,7 +185,7 @@ static inline double hml_float_operand(HmlValue v, HmlValueType result_type) {
     return (result_type == HML_VAL_F32) ? (double)(float)d : d;
 }
 
-HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
+static HmlValue hml_binary_op_impl(HmlBinaryOp op, HmlValue left, HmlValue right, int wrap) {
     // Division always uses float regardless of operand types
     if (op == HML_OP_DIV && hml_op_numeric(left) && hml_op_numeric(right)) {
         // IEEE 754: float / 0.0 returns Inf or NaN - do not throw for float operands.
@@ -216,9 +216,9 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
         int32_t l = left.as.as_i32;
         int32_t r = right.as.as_i32;
         switch (op) {
-            case HML_OP_ADD: return hml_i32_add(left, right);
-            case HML_OP_SUB: return hml_i32_sub(left, right);
-            case HML_OP_MUL: return hml_i32_mul(left, right);
+            case HML_OP_ADD: return wrap ? hml_i32_add_wrap(left, right) : hml_i32_add(left, right);
+            case HML_OP_SUB: return wrap ? hml_i32_sub_wrap(left, right) : hml_i32_sub(left, right);
+            case HML_OP_MUL: return wrap ? hml_i32_mul_wrap(left, right) : hml_i32_mul(left, right);
             case HML_OP_MOD:
                 if (r == 0) hml_runtime_error_line("Division by zero");
                 if (r == -1) return hml_val_i32(0);  // Avoid INT32_MIN % -1 trap
@@ -247,9 +247,9 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
         int64_t l = left.as.as_i64;
         int64_t r = right.as.as_i64;
         switch (op) {
-            case HML_OP_ADD: return hml_i64_add(left, right);
-            case HML_OP_SUB: return hml_i64_sub(left, right);
-            case HML_OP_MUL: return hml_i64_mul(left, right);
+            case HML_OP_ADD: return wrap ? hml_i64_add_wrap(left, right) : hml_i64_add(left, right);
+            case HML_OP_SUB: return wrap ? hml_i64_sub_wrap(left, right) : hml_i64_sub(left, right);
+            case HML_OP_MUL: return wrap ? hml_i64_mul_wrap(left, right) : hml_i64_mul(left, right);
             case HML_OP_DIV:
                 if (r == 0) hml_runtime_error_line("Division by zero");
                 return hml_val_i64(l / r);
@@ -527,7 +527,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
                 int overflow = (op == HML_OP_ADD) ? __builtin_add_overflow((int32_t)sl, (int32_t)sr, &result) :
                                (op == HML_OP_SUB) ? __builtin_sub_overflow((int32_t)sl, (int32_t)sr, &result) :
                                                     __builtin_mul_overflow((int32_t)sl, (int32_t)sr, &result);
-                if (overflow) hml_runtime_error_line("Integer overflow: i32 arithmetic");
+                if (!wrap && HML_UNLIKELY(overflow)) hml_runtime_error_line("Integer overflow: i32 arithmetic");
                 return hml_val_i32(result);
             }
             if (result_type == HML_VAL_I64) {
@@ -535,7 +535,7 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
                 int overflow = (op == HML_OP_ADD) ? __builtin_add_overflow(sl, sr, &result) :
                                (op == HML_OP_SUB) ? __builtin_sub_overflow(sl, sr, &result) :
                                                     __builtin_mul_overflow(sl, sr, &result);
-                if (overflow) hml_runtime_error_line("Integer overflow: i64 arithmetic");
+                if (!wrap && HML_UNLIKELY(overflow)) hml_runtime_error_line("Integer overflow: i64 arithmetic");
                 return hml_val_i64(result);
             }
             // Narrow signed and all unsigned types wrap (computed in
@@ -606,6 +606,14 @@ HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
     hml_runtime_error("Unknown binary operation");
 }
 
+HmlValue hml_binary_op(HmlBinaryOp op, HmlValue left, HmlValue right) {
+    return hml_binary_op_impl(op, left, right, 0);
+}
+
+HmlValue hml_binary_op_wrap(HmlBinaryOp op, HmlValue left, HmlValue right) {
+    return hml_binary_op_impl(op, left, right, 1);
+}
+
 // ========== INCREMENT / DECREMENT ==========
 
 /*
@@ -639,7 +647,7 @@ HmlValue hml_value_dec(HmlValue val) {
 
 // ========== UNARY OPERATIONS ==========
 
-HmlValue hml_unary_op(HmlUnaryOp op, HmlValue operand) {
+static HmlValue hml_unary_op_impl(HmlUnaryOp op, HmlValue operand, int wrap) {
     switch (op) {
         case HML_UNARY_NOT:
             return hml_val_bool(!hml_to_bool(operand));
@@ -654,24 +662,24 @@ HmlValue hml_unary_op(HmlUnaryOp op, HmlValue operand) {
                 hml_runtime_error("%s", msg);
             }
             // Mirrors the interpreter: floats keep their width; signed narrow
-            // types wrap in-type; i32/i64 MIN throws (checked arithmetic);
-            // unsigned types promote to the next signed type that can hold
-            // the negated value.
+            // types wrap in-type; i32/i64 MIN throws (checked arithmetic), or
+            // wraps to MIN inside @overflow(wrap); unsigned types promote to
+            // the next signed type that can hold the negated value.
             switch (operand.type) {
                 case HML_VAL_F64: return hml_val_f64(-operand.as.as_f64);
                 case HML_VAL_F32: return hml_val_f32(-operand.as.as_f32);
                 case HML_VAL_I8:  return hml_val_i8((int8_t)(-(int16_t)operand.as.as_i8));
                 case HML_VAL_I16: return hml_val_i16((int16_t)(-(int32_t)operand.as.as_i16));
                 case HML_VAL_I32:
-                    if (operand.as.as_i32 == INT32_MIN) {
+                    if (!wrap && HML_UNLIKELY(operand.as.as_i32 == INT32_MIN)) {
                         hml_runtime_error_loc("Integer overflow: i32 negation");
                     }
-                    return hml_val_i32(-operand.as.as_i32);
+                    return hml_val_i32((int32_t)(0u - (uint32_t)operand.as.as_i32));
                 case HML_VAL_I64:
-                    if (operand.as.as_i64 == INT64_MIN) {
+                    if (!wrap && HML_UNLIKELY(operand.as.as_i64 == INT64_MIN)) {
                         hml_runtime_error_loc("Integer overflow: i64 negation");
                     }
-                    return hml_val_i64(-operand.as.as_i64);
+                    return hml_val_i64((int64_t)(0ull - (uint64_t)operand.as.as_i64));
                 case HML_VAL_U8:  return hml_val_i16((int16_t)-(int16_t)operand.as.as_u8);
                 case HML_VAL_U16: return hml_val_i32(-(int32_t)operand.as.as_u16);
                 case HML_VAL_U32: return hml_val_i64(-(int64_t)operand.as.as_u32);
@@ -703,5 +711,13 @@ HmlValue hml_unary_op(HmlUnaryOp op, HmlValue operand) {
     }
 
     return hml_val_null();
+}
+
+HmlValue hml_unary_op(HmlUnaryOp op, HmlValue operand) {
+    return hml_unary_op_impl(op, operand, 0);
+}
+
+HmlValue hml_unary_op_wrap(HmlUnaryOp op, HmlValue operand) {
+    return hml_unary_op_impl(op, operand, 1);
 }
 

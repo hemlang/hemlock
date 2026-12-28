@@ -1118,6 +1118,8 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                     ctx->closures && ctx->closures->func_expr == stmt->as.let.value) {
                     ctx->closures->budget_max_allocs =
                         get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count);
+                    ctx->closures->overflow_wrap =
+                        get_overflow_mode(stmt->as.let.annotations, stmt->as.let.annotation_count);
                 }
                 // Check if there's a custom object type annotation (for duck typing)
                 // But first check if it's a type alias - if so, use the resolved type
@@ -1816,11 +1818,19 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
                                 }
                             }
                             if (binop->as.binary.op == OP_ADD) {
-                                codegen_writeln(ctx, "{ int32_t _ovt; if (__builtin_add_overflow(%s, %d, &_ovt)) hml_runtime_error_line(\"Integer overflow: i32 addition\"); %s = _ovt; }",
-                                              safe_name, step, safe_name);
+                                if (ctx->overflow_wrap) {
+                                    codegen_writeln(ctx, "%s += %d;", safe_name, step);
+                                } else {
+                                    codegen_writeln(ctx, "{ int32_t _ovt; if (HML_UNLIKELY(__builtin_add_overflow(%s, %d, &_ovt))) hml_runtime_error_line(\"Integer overflow: i32 addition\"); %s = _ovt; }",
+                                                  safe_name, step, safe_name);
+                                }
                             } else if (binop->as.binary.op == OP_SUB) {
-                                codegen_writeln(ctx, "{ int32_t _ovt; if (__builtin_sub_overflow(%s, %d, &_ovt)) hml_runtime_error_line(\"Integer overflow: i32 subtraction\"); %s = _ovt; }",
-                                              safe_name, step, safe_name);
+                                if (ctx->overflow_wrap) {
+                                    codegen_writeln(ctx, "%s -= %d;", safe_name, step);
+                                } else {
+                                    codegen_writeln(ctx, "{ int32_t _ovt; if (HML_UNLIKELY(__builtin_sub_overflow(%s, %d, &_ovt))) hml_runtime_error_line(\"Integer overflow: i32 subtraction\"); %s = _ovt; }",
+                                                  safe_name, step, safe_name);
+                                }
                             }
                         }
                     }

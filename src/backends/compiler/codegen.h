@@ -42,6 +42,7 @@ struct ClosureInfo {
     Expr *func_expr;        // The function expression
     CompiledModule *source_module;  // Module where closure was defined (for function resolution)
     int64_t budget_max_allocs;      // @budget(max_allocs = N): >= 0 enforces limit, -1 = none
+    int overflow_wrap;              // 1 if declared with @overflow(wrap)
     ClosureInfo *next;      // Linked list of closures
 };
 
@@ -112,8 +113,9 @@ struct CompilerModuleCache {
 
 // Optional runtime archive members referenced by generated code.
 typedef struct {
-    int crypto;  // Includes compression, checksums and random_bytes
-    int http;    // Includes WebSockets
+    int crypto;    // Includes compression, checksums and random_bytes
+    int http;      // Includes WebSockets
+    int asyncify;  // Program references sleep() (WASM needs -sASYNCIFY)
 } RuntimeDeps;
 
 // Code generation context
@@ -194,6 +196,7 @@ typedef struct {
     int **main_func_param_is_ref;  // Array of param_is_ref arrays for each main file function
     Expr **main_func_ast;       // AST expression for each function (for inlining)
     int *main_func_inlinable;   // Whether each function is inlinable
+    int *main_func_overflow_wrap; // 1 if declared with @overflow(wrap)
     int num_main_funcs;         // Count of main file functions
     int main_funcs_capacity;    // Capacity of main_funcs array
 
@@ -309,6 +312,9 @@ typedef struct {
     // has an indeterminate value after the longjmp - a native accumulator
     // updated in a try body read garbage in the catch block.
     int function_has_try;
+
+    // 1 when emitting the body of a function annotated with @overflow(wrap)
+    int overflow_wrap;
 
     // Defer optimization tracking
     int has_defers;               // Whether any defer statements exist in current function

@@ -1,6 +1,8 @@
 #include "hemlock_alloc.h"
+#include "slab_alloc.h"
 #include "hemlock_compat.h"  // flockfile/funlockfile on Windows
 #include "internal.h"
+#include "shared/obj_shape.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -15,168 +17,88 @@
 __thread uint64_t interp_tls_alloc_count = 0;
 __thread uint64_t interp_tls_alloc_bytes = 0;
 
-// ========== OBJECT POOL ==========
-// Pre-allocate Object structs + FieldEntry arrays to avoid malloc/free overhead
-// for short-lived objects (e.g., factory patterns that create objects in loops).
-// Uses a free list for O(1) alloc/free, matching the environment pool pattern.
+// ========== PER-THREAD SLAB-BACKED OBJECT & FUNCTION ALLOCATION ==========
+// Objects are allocated together with inline field storage (8 fields = 240 B,
+// fitting directly in the 256 B per-thread slab class) with zero mutex locks
+// and no 512-object global cap.
 
-#define OBJ_POOL_SIZE HML_OBJECT_POOL_SIZE
 #define OBJ_POOL_FIELDS_CAP HML_OBJECT_POOL_FIELDS_CAPACITY
 
 typedef struct {
-    Object objects[OBJ_POOL_SIZE];
-    FieldEntry fields_storage[OBJ_POOL_SIZE][OBJ_POOL_FIELDS_CAP];
-    int free_list[OBJ_POOL_SIZE];
-    int free_count;
-    pthread_mutex_t mutex;
-} ObjectPool;
+    Object obj;
+    FieldEntry inline_fields[OBJ_POOL_FIELDS_CAP];
+} InterpPooledObject;
 
-static ObjectPool obj_pool = {0};
-static pthread_once_t obj_pool_once = PTHREAD_ONCE_INIT;
-
-static void obj_pool_init_internal(void) {
-    pthread_mutex_init(&obj_pool.mutex, NULL);
-    for (int i = 0; i < OBJ_POOL_SIZE; i++) {
-        obj_pool.free_list[i] = OBJ_POOL_SIZE - 1 - i;
-    }
-    obj_pool.free_count = OBJ_POOL_SIZE;
-}
-
-static void obj_pool_init(void) {
-    pthread_once(&obj_pool_once, obj_pool_init_internal);
-}
-
-// Allocate an Object from the pool. Returns NULL if pool exhausted.
 static Object* obj_pool_alloc(int initial_capacity) {
     if (initial_capacity > OBJ_POOL_FIELDS_CAP) return NULL;
+    InterpPooledObject *po = hml_slab_alloc(sizeof(InterpPooledObject));
+    if (!po) return NULL;
 
-    obj_pool_init();
-    pthread_mutex_lock(&obj_pool.mutex);
-    if (obj_pool.free_count > 0) {
-        int idx = obj_pool.free_list[--obj_pool.free_count];
-        pthread_mutex_unlock(&obj_pool.mutex);
-
-        Object *obj = &obj_pool.objects[idx];
-        obj->type_name = NULL;
-        obj->fields = obj_pool.fields_storage[idx];
-        obj->num_fields = 0;
-        obj->capacity = OBJ_POOL_FIELDS_CAP;
-        obj->ref_count = 1;
-        atomic_store(&obj->freed, 0);
-        obj->hash_table = NULL;
-        obj->hash_capacity = 0;
-        obj->is_pooled = 1;
-        return obj;
-    }
-    pthread_mutex_unlock(&obj_pool.mutex);
-    return NULL;
+    Object *obj = &po->obj;
+    obj->type_name = NULL;
+    obj->fields = po->inline_fields;
+    obj->num_fields = 0;
+    obj->capacity = OBJ_POOL_FIELDS_CAP;
+    obj->ref_count = 1;
+    atomic_store(&obj->freed, 0);
+    obj->hash_table = NULL;
+    obj->hash_capacity = 0;
+    obj->is_pooled = 1;
+    obj->shape = NULL;
+    return obj;
 }
 
-static int obj_is_pooled(Object *obj) {
-    return obj >= &obj_pool.objects[0] && obj < &obj_pool.objects[OBJ_POOL_SIZE];
+int object_fields_in_pool_storage(Object *obj) {
+    if (!obj || !obj->is_pooled) return 0;
+    InterpPooledObject *po = (InterpPooledObject *)obj;
+    return obj->fields == po->inline_fields;
 }
 
 static void obj_pool_free(Object *obj) {
-    if (!obj_is_pooled(obj)) return;
-    int idx = (int)(obj - &obj_pool.objects[0]);
+    if (!obj) return;
+    InterpPooledObject *po = (InterpPooledObject *)obj;
 
-    // If fields were grown beyond pooled storage, free the grown array.
+    // If fields were grown beyond inline storage, free the grown array.
     // If fields is NULL (e.g., after builtin_free cleared it), free(NULL) is a safe noop.
-    if (obj->fields != obj_pool.fields_storage[idx]) {
+    if (obj->fields != po->inline_fields) {
         free(obj->fields);
     }
-    // Hash table is always heap-allocated (may be NULL after builtin_free)
     if (obj->hash_table) {
         free(obj->hash_table);
     }
-    // Reset fields pointer back to pool storage for reuse
-    obj->fields = obj_pool.fields_storage[idx];
-    obj->hash_table = NULL;
-    obj->is_pooled = 0;
-
-    pthread_mutex_lock(&obj_pool.mutex);
-    obj_pool.free_list[obj_pool.free_count++] = idx;
-    pthread_mutex_unlock(&obj_pool.mutex);
+    hml_slab_free(po);
 }
 
-// ========== FUNCTION POOL ==========
-// Pre-allocate Function structs for closures created in hot loops.
-// Param arrays are typically borrowed from the AST (borrows_ast_params=1),
-// so only the struct itself needs pooling.
-
-#define FN_POOL_SIZE HML_FUNCTION_POOL_SIZE
-
-typedef struct {
-    Function functions[FN_POOL_SIZE];
-    int free_list[FN_POOL_SIZE];
-    int free_count;
-    pthread_mutex_t mutex;
-} FunctionPool;
-
-static FunctionPool fn_pool = {0};
-static pthread_once_t fn_pool_once = PTHREAD_ONCE_INIT;
-
-static void fn_pool_init_internal(void) {
-    pthread_mutex_init(&fn_pool.mutex, NULL);
-    for (int i = 0; i < FN_POOL_SIZE; i++) {
-        fn_pool.free_list[i] = FN_POOL_SIZE - 1 - i;
-    }
-    fn_pool.free_count = FN_POOL_SIZE;
-}
-
-static void fn_pool_init(void) {
-    pthread_once(&fn_pool_once, fn_pool_init_internal);
-}
-
-// Allocate a Function from the pool. Returns NULL if pool exhausted.
+// Allocate a Function from the per-thread 128 B slab class.
 Function* fn_pool_alloc(void) {
-    fn_pool_init();
-    pthread_mutex_lock(&fn_pool.mutex);
-    if (fn_pool.free_count > 0) {
-        int idx = fn_pool.free_list[--fn_pool.free_count];
-        pthread_mutex_unlock(&fn_pool.mutex);
-
-        Function *fn = &fn_pool.functions[idx];
-        memset(fn, 0, sizeof(Function));
-        fn->ref_count = 1;
-        fn->is_pooled = 1;
-        fn->budget_max_allocs = -1;
-        return fn;
-    }
-    pthread_mutex_unlock(&fn_pool.mutex);
-    return NULL;
-}
-
-static int fn_is_pooled(Function *fn) {
-    return fn >= &fn_pool.functions[0] && fn < &fn_pool.functions[FN_POOL_SIZE];
+    Function *fn = hml_slab_alloc(sizeof(Function));
+    if (!fn) return NULL;
+    memset(fn, 0, sizeof(Function));
+    fn->ref_count = 1;
+    fn->is_pooled = 1;
+    fn->budget_max_allocs = -1;
+    return fn;
 }
 
 static void fn_pool_return(Function *fn) {
-    if (!fn_is_pooled(fn)) return;
-    int idx = (int)(fn - &fn_pool.functions[0]);
-    fn->is_pooled = 0;
-
-    pthread_mutex_lock(&fn_pool.mutex);
-    fn_pool.free_list[fn_pool.free_count++] = idx;
-    pthread_mutex_unlock(&fn_pool.mutex);
+    if (!fn) return;
+    hml_slab_free(fn);
 }
 
 // ========== OBJECT FIELD GROWTH ==========
 // Handles growing fields for both pooled and heap objects.
-// Pooled objects have fields pointing to static storage that cannot be realloc'd.
+// Pooled objects have fields pointing to inline storage that cannot be realloc'd.
 
 FieldEntry* object_grow_fields(Object *obj, int new_capacity) {
-    if (obj->is_pooled && obj_is_pooled(obj)) {
-        int idx = (int)(obj - &obj_pool.objects[0]);
-        if (obj->fields == obj_pool.fields_storage[idx]) {
-            // Fields still point to pool storage - must malloc + copy
-            FieldEntry *new_fields = malloc(sizeof(FieldEntry) * new_capacity);
-            if (!new_fields) return NULL;
-            memcpy(new_fields, obj->fields, sizeof(FieldEntry) * obj->num_fields);
-            obj->fields = new_fields;
-            obj->capacity = new_capacity;
-            return new_fields;
-        }
+    object_unshare_shape(obj);
+    if (object_fields_in_pool_storage(obj)) {
+        // Fields still point to inline pool storage - must malloc + copy
+        FieldEntry *new_fields = malloc(sizeof(FieldEntry) * new_capacity);
+        if (!new_fields) return NULL;
+        memcpy(new_fields, obj->fields, sizeof(FieldEntry) * obj->num_fields);
+        obj->fields = new_fields;
+        obj->capacity = new_capacity;
+        return new_fields;
     }
     // Fields are heap-allocated (or non-pooled object) - safe to realloc
     FieldEntry *new_fields = realloc(obj->fields, sizeof(FieldEntry) * new_capacity);
@@ -788,8 +710,25 @@ void function_release(Function *fn) {
 #include "shared/hash.h"
 #define djb2_hash hml_hash_string
 
+void object_unshare_shape(Object *obj) {
+    if (!obj || !obj->shape) return;
+    HmlObjShape *shape = obj->shape;
+    for (int i = 0; i < obj->num_fields; i++) {
+        obj->fields[i].name = hml_xstrdup(obj->fields[i].name);
+    }
+    if (obj->hash_table && obj->hash_capacity > 0) {
+        size_t ht_bytes = sizeof(int) * (size_t)obj->hash_capacity;
+        int *ht_copy = hml_xmalloc(ht_bytes);
+        memcpy(ht_copy, obj->hash_table, ht_bytes);
+        obj->hash_table = ht_copy;
+    }
+    obj->shape = NULL;
+    hml_obj_shape_release(shape);
+}
+
 // Rebuild hash table with power-of-two capacity (load factor <= 0.7)
 static void object_hash_rebuild(Object *obj) {
+    object_unshare_shape(obj);
     int new_capacity = 16;
     while (new_capacity < obj->num_fields * 2 && new_capacity <= INT_MAX / 2) {
         new_capacity *= 2;
@@ -924,6 +863,7 @@ int object_validate_ic(Object *obj, int cached_idx, const char *name) {
 // Grows the hash table if load factor is too high
 // Returns the field index on success
 int object_hash_insert(Object *obj, const char *name, int field_index) {
+    object_unshare_shape(obj);
     // If no hash table yet, build it (includes the new field since it's already in fields array)
     if (!obj->hash_table || obj->hash_capacity == 0) {
         object_hash_rebuild(obj);
@@ -989,6 +929,7 @@ Object* object_new(char *type_name, int initial_capacity) {
     obj->hash_table = NULL;
     obj->hash_capacity = 0;
     obj->is_pooled = 0;
+    obj->shape = NULL;
 
     interp_record_alloc(sizeof(Object) + sizeof(FieldEntry) * (size_t)initial_capacity);
     return obj;
@@ -1766,10 +1707,20 @@ static void object_free_internal(Object *obj, VisitedSet *visited) {
 
     // Free object contents (using unified field storage)
     if (obj->type_name) free(obj->type_name);
-    for (int i = 0; i < obj->num_fields; i++) {
-        free(obj->fields[i].name);
-        // Release field values (decrements ref_counts)
-        value_release(obj->fields[i].value);
+    if (obj->shape) {
+        for (int i = 0; i < obj->num_fields; i++) {
+            value_release(obj->fields[i].value);
+        }
+        hml_obj_shape_release(obj->shape);
+        obj->shape = NULL;
+        obj->hash_table = NULL;
+        obj->hash_capacity = 0;
+    } else {
+        for (int i = 0; i < obj->num_fields; i++) {
+            free(obj->fields[i].name);
+            // Release field values (decrements ref_counts)
+            value_release(obj->fields[i].value);
+        }
     }
 
     if (obj->is_pooled) {

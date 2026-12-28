@@ -35,12 +35,25 @@ static inline HmlJsonNumKind hml_json_scan_number(const char *s, size_t *consume
                                                   int64_t *ival, double *dval) {
     const char *p = s;
     int is_float = 0;
+    int negative = 0;
+    uint64_t acc = 0;
+    int digits = 0;
 
-    if (*p == '-') p++;
+    if (*p == '-') {
+        negative = 1;
+        p++;
+    }
     if (*p == '0') {
         p++;
+        digits = 1;
     } else if (*p >= '1' && *p <= '9') {
-        while (hml_json_is_digit(*p)) p++;
+        while (hml_json_is_digit(*p)) {
+            if (digits < 19) {
+                acc = acc * 10u + (uint64_t)(*p - '0');
+            }
+            digits++;
+            p++;
+        }
     } else {
         return HML_JSON_NUM_INVALID;
     }
@@ -60,6 +73,13 @@ static inline HmlJsonNumKind hml_json_scan_number(const char *s, size_t *consume
 
     size_t len = (size_t)(p - s);
     *consumed = len;
+
+    /* Fast path for integers up to 18 digits: fits signed int64 without overflow. */
+    if (!is_float && digits <= 18) {
+        int64_t v = negative ? -(int64_t)acc : (int64_t)acc;
+        *ival = v;
+        return (v >= INT32_MIN && v <= INT32_MAX) ? HML_JSON_NUM_I32 : HML_JSON_NUM_I64;
+    }
 
     // Convert from an exact copy of the validated text (strtod alone would
     // also accept hex, inf, nan, ... past what JSON allows).

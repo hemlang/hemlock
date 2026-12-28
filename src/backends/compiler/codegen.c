@@ -91,6 +91,7 @@ CodegenContext* codegen_new(FILE *output) {
     ctx->main_func_param_is_ref = NULL;
     ctx->main_func_ast = NULL;
     ctx->main_func_inlinable = NULL;
+    ctx->main_func_overflow_wrap = NULL;
     ctx->num_main_funcs = 0;
     ctx->main_funcs_capacity = 0;
     ctx->main_imports = NULL;
@@ -150,6 +151,7 @@ CodegenContext* codegen_new(FILE *output) {
     ctx->budget_max_allocs = -1;  // No active @budget annotation
     ctx->range_elim = NULL;
     ctx->function_has_try = 0;
+    ctx->overflow_wrap = 0;
     ctx->has_defers = 0;  // Track if any defers exist in current function
     ctx->defer_unwind_active = 0;
     ctx->tail_call_func_name = NULL;  // Tail call optimization tracking
@@ -242,6 +244,9 @@ void codegen_free(CodegenContext *ctx) {
         }
         if (ctx->main_func_inlinable) {
             free(ctx->main_func_inlinable);
+        }
+        if (ctx->main_func_overflow_wrap) {
+            free(ctx->main_func_overflow_wrap);
         }
 
         // Free extern fn tracking
@@ -1527,7 +1532,7 @@ static int is_function_inlinable(Expr *func) {
 }
 
 // Main file function definitions (subset of main_vars that are actual function defs)
-void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params, int has_rest, int *param_is_ref, Expr *func_ast) {
+void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params, int has_rest, int *param_is_ref, Expr *func_ast, int overflow_wrap) {
     if (ctx->num_main_funcs >= ctx->main_funcs_capacity) {
         int new_cap = (ctx->main_funcs_capacity == 0) ? 16 : ctx->main_funcs_capacity * 2;
         char **new_funcs = realloc(ctx->main_funcs, new_cap * sizeof(char*));
@@ -1536,7 +1541,8 @@ void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params
         int **new_param_is_ref = realloc(ctx->main_func_param_is_ref, new_cap * sizeof(int*));
         Expr **new_ast = realloc(ctx->main_func_ast, new_cap * sizeof(Expr*));
         int *new_inlinable = realloc(ctx->main_func_inlinable, new_cap * sizeof(int));
-        if (!new_funcs || !new_params || !new_has_rest || !new_param_is_ref || !new_ast || !new_inlinable) {
+        int *new_overflow_wrap = realloc(ctx->main_func_overflow_wrap, new_cap * sizeof(int));
+        if (!new_funcs || !new_params || !new_has_rest || !new_param_is_ref || !new_ast || !new_inlinable || !new_overflow_wrap) {
             // Update any successful allocations to avoid losing pointers
             if (new_funcs) ctx->main_funcs = new_funcs;
             if (new_params) ctx->main_func_params = new_params;
@@ -1544,6 +1550,7 @@ void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params
             if (new_param_is_ref) ctx->main_func_param_is_ref = new_param_is_ref;
             if (new_ast) ctx->main_func_ast = new_ast;
             if (new_inlinable) ctx->main_func_inlinable = new_inlinable;
+            if (new_overflow_wrap) ctx->main_func_overflow_wrap = new_overflow_wrap;
             fprintf(stderr, "error: Failed to expand main function storage\n");
             exit(1);
         }
@@ -1553,6 +1560,7 @@ void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params
         ctx->main_func_param_is_ref = new_param_is_ref;
         ctx->main_func_ast = new_ast;
         ctx->main_func_inlinable = new_inlinable;
+        ctx->main_func_overflow_wrap = new_overflow_wrap;
         ctx->main_funcs_capacity = new_cap;
     }
     ctx->main_funcs[ctx->num_main_funcs] = strdup(name);
@@ -1572,7 +1580,17 @@ void codegen_add_main_func(CodegenContext *ctx, const char *name, int num_params
     // Store AST and compute inlinability
     ctx->main_func_ast[ctx->num_main_funcs] = func_ast;
     ctx->main_func_inlinable[ctx->num_main_funcs] = is_function_inlinable(func_ast);
+    ctx->main_func_overflow_wrap[ctx->num_main_funcs] = overflow_wrap;
     ctx->num_main_funcs++;
+}
+
+int codegen_get_main_func_overflow_wrap(CodegenContext *ctx, const char *name) {
+    for (int i = 0; i < ctx->num_main_funcs; i++) {
+        if (strcmp(ctx->main_funcs[i], name) == 0) {
+            return ctx->main_func_overflow_wrap[i];
+        }
+    }
+    return 0;
 }
 
 int codegen_is_main_func(CodegenContext *ctx, const char *name) {
@@ -2317,6 +2335,7 @@ void funcgen_save_state(CodegenContext *ctx, FuncGenState *state) {
     state->function_has_try = ctx->function_has_try;
     state->budget_max_allocs = ctx->budget_max_allocs;
     state->range_elim = ctx->range_elim;
+    state->overflow_wrap = ctx->overflow_wrap;
 
     // Initialize for new function
     ctx->defer_stack = NULL;
@@ -2340,6 +2359,7 @@ void funcgen_save_state(CodegenContext *ctx, FuncGenState *state) {
     ctx->function_has_try = 0;  // Caller sets via codegen_body_has_try(body)
     ctx->budget_max_allocs = -1;
     ctx->range_elim = NULL;
+    ctx->overflow_wrap = 0;     // Caller sets from @overflow(wrap) annotation
 }
 
 void codegen_emit_budget_check(CodegenContext *ctx, const char *ret_var_to_release) {
@@ -2402,7 +2422,20 @@ void funcgen_restore_state(CodegenContext *ctx, FuncGenState *state) {
     ctx->function_has_try = state->function_has_try;
     ctx->budget_max_allocs = state->budget_max_allocs;
     ctx->range_elim = state->range_elim;
+    ctx->overflow_wrap = state->overflow_wrap;
     shared_env_clear(ctx);
+}
+
+int codegen_path_is_time_module(const char *path) {
+    if (!path) return 0;
+    size_t len = strlen(path);
+    if (strcmp(path, "time.hml") == 0 || strcmp(path, "@stdlib/time") == 0) {
+        return 1;
+    }
+    if (len >= 9 && (strcmp(path + len - 9, "/time.hml") == 0 || strcmp(path + len - 9, "\\time.hml") == 0)) {
+        return 1;
+    }
+    return 0;
 }
 
 void funcgen_add_params(CodegenContext *ctx, Expr *func) {

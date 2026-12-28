@@ -242,8 +242,9 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
 
             // Note: Type inference for unary ops is disabled.
             // Use generic path with runtime dispatch.
-            codegen_writeln(ctx, "HmlValue %s = hml_unary_op(%s, %s);",
-                          result, codegen_hml_unary_op(expr->as.unary.op), operand);
+            codegen_writeln(ctx, "HmlValue %s = %s(%s, %s);",
+                          result, ctx->overflow_wrap ? "hml_unary_op_wrap" : "hml_unary_op",
+                          codegen_hml_unary_op(expr->as.unary.op), operand);
             codegen_writeln(ctx, "hml_release_if_needed(&%s);", operand);
             free(operand);
             break;
@@ -1104,6 +1105,7 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             closure->func_expr = expr;
             closure->source_module = ctx->current_module;  // Save module context for function resolution
             closure->budget_max_allocs = -1;
+            closure->overflow_wrap = 0;
             closure->next = ctx->closures;
             ctx->closures = closure;
 

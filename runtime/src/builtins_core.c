@@ -671,7 +671,7 @@ static int hml_is_numeric_target_type(HmlValueType type) {
     }
 }
 
-HmlValue hml_convert_to_type(HmlValue val, HmlValueType target_type) {
+HmlValue hml_convert_to_type_slow(HmlValue val, HmlValueType target_type) {
     // If already the target type, return as-is
     if (val.type == target_type) {
         return val;
@@ -847,7 +847,7 @@ HmlValue hml_convert_to_type(HmlValue val, HmlValueType target_type) {
 
 // Parse a value to a target type (for type constructors like i32("42"))
 // This function ALLOWS string parsing, unlike hml_convert_to_type
-HmlValue hml_parse_string_to_type(HmlValue val, HmlValueType target_type) {
+HmlValue hml_parse_string_to_type_slow(HmlValue val, HmlValueType target_type) {
     // If already the target type, return as-is
     if (val.type == target_type) {
         return val;

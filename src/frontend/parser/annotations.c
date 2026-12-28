@@ -20,6 +20,7 @@ static const AnnotationSpec known_annotations[] = {
     {"const",      ANNOT_TARGET_FN, 0, 0, 0},
     {"flatten",    ANNOT_TARGET_FN, 0, 0, 0},
     {"optimize",   ANNOT_TARGET_FN, 1, 1, 1},  // Requires 1 argument (level)
+    {"overflow",   ANNOT_TARGET_FN, 1, 1, 1},  // Requires 1 argument (wrap or checked)
     {"warn_unused", ANNOT_TARGET_FN, 0, 0, 0},  // Warn if return value is ignored
     {"budget",     ANNOT_TARGET_FN, 1, 1, 1},  // Allocation budget: @budget(max_allocs = N) or @budget(N)
 
@@ -199,6 +200,22 @@ int validate_annotations(Stmt *stmt) {
             }
         }
 
+        // Validate @overflow argument value
+        if (strcmp(a->name, "overflow") == 0 && a->arg_count == 1) {
+            AnnotationArg *arg = &a->args[0];
+            const char *mode = NULL;
+            if (arg->kind == ANNOT_ARG_STRING) {
+                mode = arg->value.string_val;
+            } else if (arg->kind == ANNOT_ARG_IDENT) {
+                mode = arg->value.ident_val;
+            }
+            if (!mode || (strcmp(mode, "wrap") != 0 && strcmp(mode, "checked") != 0)) {
+                fprintf(stderr, "[line %d:%d] Error: @overflow argument must be 'wrap' or 'checked'\n",
+                        a->line, a->column);
+                has_error = 1;
+            }
+        }
+
         // Check for duplicates
         for (int j = 0; j < i; j++) {
             if (strcmp(annotations[j]->name, a->name) == 0) {
@@ -252,4 +269,22 @@ int64_t get_budget_max_allocs(Annotation **annotations, int count) {
         return -1;
     }
     return (int64_t)arg->value.number_val;
+}
+
+int get_overflow_mode(Annotation **annotations, int count) {
+    Annotation *ovf = annotation_get(annotations, count, "overflow");
+    if (!ovf || ovf->arg_count < 1) {
+        return 0;
+    }
+    AnnotationArg *arg = &ovf->args[0];
+    const char *mode = NULL;
+    if (arg->kind == ANNOT_ARG_STRING) {
+        mode = arg->value.string_val;
+    } else if (arg->kind == ANNOT_ARG_IDENT) {
+        mode = arg->value.ident_val;
+    }
+    if (mode && strcmp(mode, "wrap") == 0) {
+        return 1;
+    }
+    return 0;
 }

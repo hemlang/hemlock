@@ -84,7 +84,10 @@ static Value call_function_value(Value func, Value *args, int num_args, Executio
     uint64_t budget_allocs_before = interp_tls_alloc_count;
     // Skip the body if binding a typed parameter threw
     if (!ctx->exception_state.is_throwing) {
+        int saved_overflow_wrap = ctx->overflow_wrap;
+        ctx->overflow_wrap = fn->overflow_wrap;
         eval_stmt(fn->body, call_env, ctx);
+        ctx->overflow_wrap = saved_overflow_wrap;
     }
 
     // Get return value

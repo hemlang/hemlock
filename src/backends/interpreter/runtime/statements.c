@@ -1,6 +1,7 @@
 #include "hemlock_alloc.h"
 #include "frontend/annotations.h"
 #include "internal.h"
+#include "frontend/annotations.h"
 #include <stdatomic.h>
 
 // ========== STATEMENT EVALUATION ==========
@@ -17,6 +18,12 @@ void eval_stmt(Stmt *stmt, Environment *env, ExecutionContext *ctx) {
             if (ctx->exception_state.is_throwing) {
                 VALUE_RELEASE(value);
                 break;
+            }
+            // Apply function-level annotations (e.g. @overflow(wrap))
+            if (value.type == VAL_FUNCTION && value.as.as_function &&
+                stmt->as.let.annotation_count > 0) {
+                value.as.as_function->overflow_wrap = get_overflow_mode(
+                    stmt->as.let.annotations, stmt->as.let.annotation_count);
             }
             // If there's a type annotation, convert/check the value
             if (stmt->as.let.type_annotation != NULL) {
@@ -745,6 +752,7 @@ void eval_stmt(Stmt *stmt, Environment *env, ExecutionContext *ctx) {
             obj->hash_table = NULL;  // No hash table - use linear search fallback
             obj->hash_capacity = 0;
             obj->is_pooled = 0;  // Heap-allocated, not from the object pool
+            obj->shape = NULL;
 
             for (int i = 0; i < type->num_variants; i++) {
                 obj->fields[i].name = hml_xstrdup(type->variant_names[i]);

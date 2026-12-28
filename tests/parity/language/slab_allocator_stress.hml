@@ -1,0 +1,73 @@
+// Parity test for per-thread slab allocator:
+// 1. >512 simultaneous live objects with inline fields (past old global pool cap)
+// 2. Pooled objects growing past 8 inline fields + manual free() on both
+// 3. Multi-threaded spawn() object/closure churn + cross-thread channel handoff
+// 4. Orphaned slabs when producer threads exit before consumers drop objects
+
+// 1. Unbounded live objects
+let live = [];
+for (let i = 0; i < 1200; i++) {
+    live.push({ a: i, b: i + 1, c: "item_" + i });
+}
+let sum1 = 0;
+for (let i = 0; i < 1200; i++) {
+    sum1 = sum1 + live[i].a;
+}
+print("live_sum=" + sum1);
+
+// 2. Growth past 8 inline fields + delete + manual free
+let big = { f0: 0, f1: 1, f2: 2, f3: 3, f4: 4, f5: 5, f6: 6, f7: 7 };
+big.f8 = 8;
+big.f9 = 9;
+big.f10 = 10;
+print("big=" + big.f0 + "," + big.f8 + "," + big.f10);
+big.delete("f8");
+print("big_has_f8=" + big.has("f8"));
+free(big);
+
+let small = { x: 10, y: 20 };
+free(small);
+print("freed_ok=true");
+
+// 3. Multi-threaded object + closure churn
+async fn churn_worker(id: i32, count: i32): i64 {
+    let acc: i64 = 0;
+    for (let i = 0; i < count; i++) {
+        let o = { id: id, seq: i, v: i * 2 };
+        let f = fn(k: i32): i32 => k + o.v;
+        acc = acc + f(id);
+    }
+    return acc;
+}
+
+let workers = [];
+for (let t = 0; t < 4; t++) {
+    workers.push(spawn(churn_worker, t, 1000));
+}
+let mt_sum: i64 = 0;
+for (let t = 0; t < 4; t++) {
+    mt_sum = mt_sum + join(workers[t]);
+}
+print("mt_sum=" + mt_sum);
+
+// 4. Producer exits while objects live in channel (tests slab orphaning + adoption)
+async fn short_producer(ch, base: i32) {
+    for (let i = 0; i < 200; i++) {
+        ch.send({ k: base + i, s: "p" + i });
+    }
+}
+
+let ch = channel(512);
+let p1 = spawn(short_producer, ch, 0);
+let p2 = spawn(short_producer, ch, 1000);
+// Wait for both producers to exit BEFORE draining channel!
+join(p1);
+join(p2);
+
+let orphan_sum = 0;
+for (let i = 0; i < 400; i++) {
+    let m = ch.recv();
+    orphan_sum = orphan_sum + m.k;
+}
+ch.close();
+print("orphan_sum=" + orphan_sum);

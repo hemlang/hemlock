@@ -1,0 +1,16 @@
+cross_i64=i32
+cross_u8=i32
+cross_f64=i32
+cross_size=1 val=updated_f64
+neg_zero=zero
+zero_after=neg_zero_updated size=2
+bool_vs_int=bool_true,int_one,bool_false,neg_zero_updated
+has_null_key=true get_null_key=null_key_val
+has_null_val=true default=fallback
+missing_default=fallback
+copy_isolated=true
+stress size=600 odd_ok=300 even_gone=300 total=987000
+after_clear=0 has_k0=false
+reused=1 val=99
+set add=true,false sizes=3,4,2,1
+set del=true,false size=2

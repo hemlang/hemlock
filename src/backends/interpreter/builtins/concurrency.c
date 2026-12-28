@@ -135,7 +135,10 @@ static void *task_thread_main(void *arg) {
 
     uint64_t budget_allocs_before = interp_tls_alloc_count;
     if (!ctx->exception_state.is_throwing) {
+        int saved_overflow_wrap = ctx->overflow_wrap;
+        ctx->overflow_wrap = fn->overflow_wrap;
         eval_stmt(fn->body, func_env, ctx);
+        ctx->overflow_wrap = saved_overflow_wrap;
     }
 
     Value result = val_null();

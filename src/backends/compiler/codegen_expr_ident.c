@@ -80,11 +80,21 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         goto handle_variable;
     }
 
-    // Handle 'self' specially - maps to hml_self global
+    // Handle 'self' specially - maps to hml_self global (borrowed/retained like a variable)
     if (strcmp(expr->as.ident.name, "self") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_self;", result);
-    // Handle I/O builtins as first-class functions
-    } else if (strcmp(expr->as.ident.name, "print") == 0) {
+        if (out_borrowed) {
+            *out_borrowed = 1;
+            return result;
+        }
+        codegen_writeln(ctx, "hml_retain_if_needed(&%s);", result);
+        return result;
+    }
+
+    // Handle I/O and runtime builtins as first-class functions/constants.
+    // These construct freshly owned HmlValues (ref_count == 1 for hml_val_function)
+    // and return directly without an extra retain.
+    if (strcmp(expr->as.ident.name, "print") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_print, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "println") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_println, 1, 1, 0);", result);
@@ -320,6 +330,9 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "__clock") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_clock, 0, 0, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__sleep") == 0) {
+        if (!ctx->current_module || !codegen_path_is_time_module(ctx->current_module->absolute_path)) {
+            ctx->deps.asyncify = 1;
+        }
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_sleep, 1, 1, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__main_loop") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_main_loop, 2, 1, 0);", result);
@@ -670,6 +683,19 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_mmap_advise, 2, 2, 0);", result);
     } else if (strcmp(expr->as.ident.name, "__mmap_protect") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_mmap_protect, 2, 2, 0);", result);
+    // SIMD SwissTable operations
+    } else if (strcmp(expr->as.ident.name, "__swiss_new") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_new, 0, 0, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_get") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_get, 4, 4, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_has") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_has, 3, 3, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_set") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_set, 5, 5, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_delete") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_delete, 4, 4, 0);", result);
+    } else if (strcmp(expr->as.ident.name, "__swiss_clear") == 0) {
+        codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_swiss_clear, 3, 3, 0);", result);
     // Byte order operations
     } else if (strcmp(expr->as.ident.name, "bswap16") == 0 || strcmp(expr->as.ident.name, "__bswap16") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_bswap16, 1, 1, 0);", result);
@@ -716,7 +742,12 @@ char* codegen_expr_ident_borrowed(CodegenContext *ctx, Expr *expr, char *result,
     } else if (strcmp(expr->as.ident.name, "write_u64_le") == 0 || strcmp(expr->as.ident.name, "__write_u64_le") == 0) {
         codegen_writeln(ctx, "HmlValue %s = hml_val_function((void*)hml_builtin_write_u64_le, 3, 3, 0);", result);
     } else {
+        goto handle_variable;
+    }
+    return result;
+
 handle_variable:
+    {
         // Range-eliminated loop counters and hoisted scalar parameters
         {
             const char *rng_ctr = codegen_find_range_elim_counter(ctx, expr->as.ident.name);
@@ -733,7 +764,6 @@ handle_variable:
                 }
             }
         }
-
         // OPTIMIZATION: Check if this is an unboxed variable (loop counter, accumulator, or typed var)
         // If so, convert the native C type back to HmlValue
         // IMPORTANT: Skip this for function parameters - they are always HmlValue

@@ -256,10 +256,10 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
                 }
             }
 
-            // i32/i64 add/sub/mul must throw on overflow: emit a checked GNU
-            // statement expression instead of raw C arithmetic (which, even
-            // with -fwrapv, would silently wrap where the contract throws).
-            if ((expr->as.binary.op == OP_ADD || expr->as.binary.op == OP_SUB ||
+            // i32/i64 add/sub/mul must throw on overflow unless the enclosing
+            // function opted into @overflow(wrap) (compiled with -fwrapv).
+            if (!ctx->overflow_wrap &&
+                (expr->as.binary.op == OP_ADD || expr->as.binary.op == OP_SUB ||
                  expr->as.binary.op == OP_MUL) &&
                 (result_type == CHECKED_I32 || result_type == CHECKED_I64)) {
                 const char *cty = (result_type == CHECKED_I32) ? "int32_t" : "int64_t";
@@ -271,10 +271,10 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
                                  : (expr->as.binary.op == OP_SUB) ? "subtraction"
                                                                   : "multiplication";
                 char *ovt = codegen_temp(ctx);
-                size_t clen = strlen(promoted_left) + strlen(promoted_right) + strlen(ovt) * 3 + 192;
+                size_t clen = strlen(promoted_left) + strlen(promoted_right) + strlen(ovt) * 3 + 224;
                 char *checked = malloc(clen);
                 snprintf(checked, clen,
-                         "({ %s %s; if (%s(%s, %s, &%s)) hml_runtime_error_line(\"Integer overflow: %s %s\"); %s; })",
+                         "({ %s %s; if (HML_UNLIKELY(%s(%s, %s, &%s))) hml_runtime_error_line(\"Integer overflow: %s %s\"); %s; })",
                          cty, ovt, builtin, promoted_left, promoted_right, ovt, tyname, word, ovt);
                 free(ovt);
                 *out_type = result_type;
@@ -316,16 +316,16 @@ char* codegen_native_expr(CodegenContext *ctx, Expr *expr, CheckedTypeKind *out_
                         free(operand);
                         return NULL;
                     }
-                    // i32/i64 MIN negation must throw, not wrap.
-                    if (operand_type == CHECKED_I32 || operand_type == CHECKED_I64) {
+                    // i32/i64 MIN negation throws unless @overflow(wrap).
+                    if (!ctx->overflow_wrap && (operand_type == CHECKED_I32 || operand_type == CHECKED_I64)) {
                         const char *cty = (operand_type == CHECKED_I32) ? "int32_t" : "int64_t";
                         const char *minmac = (operand_type == CHECKED_I32) ? "INT32_MIN" : "INT64_MIN";
                         const char *tyname = (operand_type == CHECKED_I32) ? "i32" : "i64";
                         char *ngt = codegen_temp(ctx);
-                        size_t clen = strlen(operand) + strlen(ngt) * 3 + 160;
+                        size_t clen = strlen(operand) + strlen(ngt) * 3 + 192;
                         char *checked = malloc(clen);
                         snprintf(checked, clen,
-                                 "({ %s %s = %s; if (%s == %s) hml_runtime_error_loc(\"Integer overflow: %s negation\"); -%s; })",
+                                 "({ %s %s = %s; if (HML_UNLIKELY(%s == %s)) hml_runtime_error_loc(\"Integer overflow: %s negation\"); -%s; })",
                                  cty, ngt, operand, ngt, minmac, tyname, ngt);
                         free(ngt);
                         *out_type = operand_type;
@@ -672,9 +672,9 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                     char *right_var = codegen_sanitize_ident(expr->as.binary.right->as.ident.name);
                     int handled = 1;
 
-                    // i32/i64 add/sub/mul must throw on overflow (raw C signed
-                    // arithmetic would be UB and would skip the contract error).
-                    int checked_signed = (left_native == CHECKED_I32 || left_native == CHECKED_I64);
+                    // i32/i64 add/sub/mul must throw on overflow unless @overflow(wrap)
+                    int is_signed_32_64 = (left_native == CHECKED_I32 || left_native == CHECKED_I64);
+                    int checked_signed = !ctx->overflow_wrap && is_signed_32_64;
                     const char *ovf_cty = (left_native == CHECKED_I32) ? "int32_t" : "int64_t";
                     const char *ovf_ty = (left_native == CHECKED_I32) ? "i32" : "i64";
 
@@ -682,7 +682,7 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                         case OP_ADD:
                             if (checked_signed) {
                                 codegen_writeln(ctx, "HmlValue %s;", result);
-                                codegen_writeln(ctx, "{ %s _ovt; if (__builtin_add_overflow(%s, %s, &_ovt)) hml_runtime_error_line(\"Integer overflow: %s addition\"); %s = %s(_ovt); }",
+                                codegen_writeln(ctx, "{ %s _ovt; if (HML_UNLIKELY(__builtin_add_overflow(%s, %s, &_ovt))) hml_runtime_error_line(\"Integer overflow: %s addition\"); %s = %s(_ovt); }",
                                               ovf_cty, left_var, right_var, ovf_ty, result, box_func);
                             } else {
                                 codegen_writeln(ctx, "HmlValue %s = %s(%s + %s);", result, box_func, left_var, right_var);
@@ -691,7 +691,7 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                         case OP_SUB:
                             if (checked_signed) {
                                 codegen_writeln(ctx, "HmlValue %s;", result);
-                                codegen_writeln(ctx, "{ %s _ovt; if (__builtin_sub_overflow(%s, %s, &_ovt)) hml_runtime_error_line(\"Integer overflow: %s subtraction\"); %s = %s(_ovt); }",
+                                codegen_writeln(ctx, "{ %s _ovt; if (HML_UNLIKELY(__builtin_sub_overflow(%s, %s, &_ovt))) hml_runtime_error_line(\"Integer overflow: %s subtraction\"); %s = %s(_ovt); }",
                                               ovf_cty, left_var, right_var, ovf_ty, result, box_func);
                             } else {
                                 codegen_writeln(ctx, "HmlValue %s = %s(%s - %s);", result, box_func, left_var, right_var);
@@ -700,7 +700,7 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                         case OP_MUL:
                             if (checked_signed) {
                                 codegen_writeln(ctx, "HmlValue %s;", result);
-                                codegen_writeln(ctx, "{ %s _ovt; if (__builtin_mul_overflow(%s, %s, &_ovt)) hml_runtime_error_line(\"Integer overflow: %s multiplication\"); %s = %s(_ovt); }",
+                                codegen_writeln(ctx, "{ %s _ovt; if (HML_UNLIKELY(__builtin_mul_overflow(%s, %s, &_ovt))) hml_runtime_error_line(\"Integer overflow: %s multiplication\"); %s = %s(_ovt); }",
                                               ovf_cty, left_var, right_var, ovf_ty, result, box_func);
                             } else {
                                 codegen_writeln(ctx, "HmlValue %s = %s(%s * %s);", result, box_func, left_var, right_var);
@@ -708,10 +708,10 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                             break;
                         case OP_MOD:
                             if (checked_kind_is_integer(left_native)) {
-                                codegen_writeln(ctx, "if (%s == 0) hml_runtime_error_line(\"Division by zero\");", right_var);
-                                if (checked_signed) {
+                                codegen_writeln(ctx, "if (HML_UNLIKELY(%s == 0)) hml_runtime_error_line(\"Division by zero\");", right_var);
+                                if (is_signed_32_64) {
                                     // Avoid INT_MIN % -1 trap; remainder is 0
-                                    codegen_writeln(ctx, "HmlValue %s = (%s == -1) ? %s(0) : %s(%s %% %s);",
+                                    codegen_writeln(ctx, "HmlValue %s = HML_UNLIKELY(%s == -1) ? %s(0) : %s(%s %% %s);",
                                                   result, right_var, box_func, box_func, left_var, right_var);
                                 } else {
                                     codegen_writeln(ctx, "HmlValue %s = %s(%s %% %s);", result, box_func, left_var, right_var);
@@ -866,9 +866,9 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                             } else {
                                 snprintf(rhs, sizeof(rhs), "%lld%s", (long long)lit_int, literal_suffix);
                             }
-                            if (left_native == CHECKED_I32 || left_native == CHECKED_I64) {
+                            if (!ctx->overflow_wrap && (left_native == CHECKED_I32 || left_native == CHECKED_I64)) {
                                 codegen_writeln(ctx, "HmlValue %s;", result);
-                                codegen_writeln(ctx, "{ %s _ovt; if (%s(%s, %s, &_ovt)) hml_runtime_error_line(\"Integer overflow: %s %s\"); %s = %s(_ovt); }",
+                                codegen_writeln(ctx, "{ %s _ovt; if (HML_UNLIKELY(%s(%s, %s, &_ovt))) hml_runtime_error_line(\"Integer overflow: %s %s\"); %s = %s(_ovt); }",
                                               ovf_cty, ovf_builtin, left_var, rhs, ovf_ty, ovf_word, result, box_func);
                             } else {
                                 codegen_writeln(ctx, "HmlValue %s = %s(%s %s %s);", result, box_func, left_var, c_op, rhs);
@@ -990,10 +990,20 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
             // Check at runtime: i32 first (most common), then i64, then generic
             const char *i32_fast_fn = NULL;
             const char *i64_fast_fn = NULL;
+            const char *generic_bin_fn = ctx->overflow_wrap ? "hml_binary_op_wrap" : "hml_binary_op";
             switch (expr->as.binary.op) {
-                case OP_ADD: i32_fast_fn = "hml_i32_add"; i64_fast_fn = "hml_i64_add"; break;
-                case OP_SUB: i32_fast_fn = "hml_i32_sub"; i64_fast_fn = "hml_i64_sub"; break;
-                case OP_MUL: i32_fast_fn = "hml_i32_mul"; i64_fast_fn = "hml_i64_mul"; break;
+                case OP_ADD:
+                    i32_fast_fn = ctx->overflow_wrap ? "hml_i32_add_wrap" : "hml_i32_add";
+                    i64_fast_fn = ctx->overflow_wrap ? "hml_i64_add_wrap" : "hml_i64_add";
+                    break;
+                case OP_SUB:
+                    i32_fast_fn = ctx->overflow_wrap ? "hml_i32_sub_wrap" : "hml_i32_sub";
+                    i64_fast_fn = ctx->overflow_wrap ? "hml_i64_sub_wrap" : "hml_i64_sub";
+                    break;
+                case OP_MUL:
+                    i32_fast_fn = ctx->overflow_wrap ? "hml_i32_mul_wrap" : "hml_i32_mul";
+                    i64_fast_fn = ctx->overflow_wrap ? "hml_i64_mul_wrap" : "hml_i64_mul";
+                    break;
                 case OP_DIV: break;  // Division always uses float - handled by generic path
                 case OP_MOD: i32_fast_fn = "hml_i32_mod"; i64_fast_fn = "hml_i64_mod"; break;
                 case OP_LESS: i32_fast_fn = "hml_i32_lt"; i64_fast_fn = "hml_i64_lt"; break;
@@ -1019,19 +1029,19 @@ char* codegen_expr_binary(CodegenContext *ctx, Expr *expr, char *result) {
                 codegen_writeln(ctx, "HmlValue %s = %s(%s, %s);", result, i64_fast_fn, left, right);
             } else if (i32_fast_fn && i64_fast_fn) {
                 // Types not known - generate cascading fast paths: i32 -> i64 -> generic
-                codegen_writeln(ctx, "HmlValue %s = hml_both_i32(%s, %s) ? %s(%s, %s) : (hml_both_i64(%s, %s) ? %s(%s, %s) : hml_binary_op(%s, %s, %s));",
+                codegen_writeln(ctx, "HmlValue %s = hml_both_i32(%s, %s) ? %s(%s, %s) : (hml_both_i64(%s, %s) ? %s(%s, %s) : %s(%s, %s, %s));",
                               result, left, right, i32_fast_fn, left, right,
                               left, right, i64_fast_fn, left, right,
-                              codegen_hml_binary_op(expr->as.binary.op), left, right);
+                              generic_bin_fn, codegen_hml_binary_op(expr->as.binary.op), left, right);
             } else if (i32_fast_fn) {
                 // Generate i32 fast path only
-                codegen_writeln(ctx, "HmlValue %s = hml_both_i32(%s, %s) ? %s(%s, %s) : hml_binary_op(%s, %s, %s);",
+                codegen_writeln(ctx, "HmlValue %s = hml_both_i32(%s, %s) ? %s(%s, %s) : %s(%s, %s, %s);",
                               result, left, right, i32_fast_fn, left, right,
-                              codegen_hml_binary_op(expr->as.binary.op), left, right);
+                              generic_bin_fn, codegen_hml_binary_op(expr->as.binary.op), left, right);
             } else {
                 // No fast path available - use generic binary_op
-                codegen_writeln(ctx, "HmlValue %s = hml_binary_op(%s, %s, %s);",
-                              result, codegen_hml_binary_op(expr->as.binary.op), left, right);
+                codegen_writeln(ctx, "HmlValue %s = %s(%s, %s, %s);",
+                              result, generic_bin_fn, codegen_hml_binary_op(expr->as.binary.op), left, right);
             }
 
             // Use optimized release that skips primitives

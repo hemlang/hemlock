@@ -1,0 +1,52 @@
+40
+user_0:0:us-east-1
+user_39:390:2
+9999
+10
+added_field
+false
+true
+false
+false
+true
+4
+user_5:6
+7
+90
+200
+false
+10
+3
+0
+42
+v	A😀
+true
+true
+0
+0
+-2147483648
+2147483647
+2147483648
+-2147483649
+9223372036854775807
+-9223372036854775808
+1.5
+-0.25
+1
+cycle caught
+{
+  "name": "hemlock",
+  "nums": [
+    1,
+    2,
+    3
+  ],
+  "empty_arr": [],
+  "empty_obj": {},
+  "nested": {
+    "ok": true,
+    "msg": "hi\n\"there\""
+  }
+}
+hemlock:hi
+"there"

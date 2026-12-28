@@ -191,7 +191,7 @@ fn copy(dest, src, len: i32)  // Copy bytes between buffers
 ## @stdlib/collections
 
 ```
-fn HashMap()  // Hash table implementation with separate chaining
+fn HashMap()  // C-backed 16-slot SIMD SwissTable with parallel dense key/value arrays.
 fn Queue()
 fn Stack()
 fn Set()

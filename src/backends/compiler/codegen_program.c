@@ -190,6 +190,7 @@ void codegen_function_decl(CodegenContext *ctx, Expr *func, const char *name, An
     funcgen_save_state(ctx, &saved_state);
     ctx->function_has_try = codegen_body_has_try(func->as.function.body);
     ctx->budget_max_allocs = get_budget_max_allocs(annotations, annotation_count);
+    ctx->overflow_wrap = get_overflow_mode(annotations, annotation_count);
 
     // Note: Type inference scope management is disabled.
     // Type checking is done in a separate pass before codegen.
@@ -291,6 +292,7 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
     FuncGenState saved_state;
     funcgen_save_state(ctx, &saved_state);
     ctx->function_has_try = codegen_body_has_try(func->as.function.body);
+    ctx->overflow_wrap = closure->overflow_wrap;
     ctx->current_module = closure->source_module;
     ctx->current_closure = closure;
     ctx->budget_max_allocs = closure->budget_max_allocs;
@@ -813,6 +815,7 @@ void codegen_module_funcs(CodegenContext *ctx, CompiledModule *module, MemBuffer
             funcgen_save_state(ctx, &saved_state);
             ctx->function_has_try = codegen_body_has_try(func->as.function.body);
             ctx->budget_max_allocs = get_budget_max_allocs(annotations, annotation_count);
+            ctx->overflow_wrap = get_overflow_mode(annotations, annotation_count);
 
             // Add parameters (taking ownership), apply defaults, set up
             // shared env, and generate body
@@ -1410,8 +1413,10 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
         char *name;
         Expr *func;
         if (is_function_def(stmt, &name, &func)) {
+            int fn_overflow_wrap = (stmt->type == STMT_LET)
+                ? get_overflow_mode(stmt->as.let.annotations, stmt->as.let.annotation_count) : 0;
             codegen_add_main_var(ctx, name);
-            codegen_add_main_func(ctx, name, func->as.function.num_params, func->as.function.rest_param != NULL, func->as.function.param_is_ref, func);  // Also track as function definition with param count, rest param, ref params, and AST for inlining
+            codegen_add_main_func(ctx, name, func->as.function.num_params, func->as.function.rest_param != NULL, func->as.function.param_is_ref, func, fn_overflow_wrap);  // Also track as function definition with param count, rest param, ref params, and AST for inlining
             if (stmt->type == STMT_LET &&
                 get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count) >= 0 &&
                 ctx->num_main_funcs > 0) {
@@ -1442,10 +1447,17 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                 if (resolved) {
                     CompiledModule *mod = module_get_cached(ctx->module_cache, resolved);
                     if (mod) {
+                        int is_time_mod = codegen_path_is_time_module(resolved);
+                        if (import_stmt->as.import_stmt.is_namespace && is_time_mod) {
+                            ctx->deps.asyncify = 1;
+                        }
                         // Add import bindings for named imports
                         if (!import_stmt->as.import_stmt.is_namespace) {
                             for (int j = 0; j < import_stmt->as.import_stmt.num_imports; j++) {
                                 const char *import_name = import_stmt->as.import_stmt.import_names[j];
+                                if (is_time_mod && strcmp(import_name, "sleep") == 0) {
+                                    ctx->deps.asyncify = 1;
+                                }
                                 const char *alias = import_stmt->as.import_stmt.import_aliases[j];
                                 const char *local_name = alias ? alias : import_name;
                                 // Look up export to get function info
@@ -1673,6 +1685,7 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
                 ctx->closures && ctx->closures->func_expr == func) {
                 ctx->closures->budget_max_allocs =
                     get_budget_max_allocs(stmt->as.let.annotations, stmt->as.let.annotation_count);
+                ctx->closures->overflow_wrap = get_overflow_mode(stmt->as.let.annotations, stmt->as.let.annotation_count);
             }
             codegen_writeln(ctx, "_main_%s = %s;", name, value);
             free(value);
@@ -1884,16 +1897,54 @@ void codegen_program(CodegenContext *ctx, Stmt **stmts, int stmt_count) {
     // Build an array of pointers to all statics, then break circular
     // references (self-referential closures) before releasing them.
     codegen_blank_line(ctx);
-    codegen_writeln(ctx, "// Release top-level static variables");
+    codegen_writeln(ctx, "// Release top-level and module static variables");
     codegen_writeln(ctx, "{");
     codegen_indent_inc(ctx);
     codegen_writeln(ctx, "HmlValue *_statics[] = {");
+    int total_statics = 0;
     for (int i = 0; i < ctx->num_main_vars; i++) {
         codegen_writeln(ctx, "    &_main_%s,", ctx->main_vars[i]);
+        total_statics++;
+    }
+    if (ctx->module_cache && ctx->module_cache->modules) {
+        CompiledModule *mod = ctx->module_cache->modules;
+        while (mod) {
+            for (int i = 0; i < mod->num_exports; i++) {
+                if (strncmp(mod->exports[i].mangled_name, mod->module_prefix,
+                            strlen(mod->module_prefix)) != 0) {
+                    continue;
+                }
+                codegen_writeln(ctx, "    &%s,", mod->exports[i].mangled_name);
+                total_statics++;
+            }
+            for (int i = 0; i < mod->num_statements; i++) {
+                Stmt *stmt = mod->statements[i];
+                if (stmt->type == STMT_EXPORT) continue;
+                if (stmt->type == STMT_IMPORT && stmt->as.import_stmt.is_namespace &&
+                    stmt->as.import_stmt.namespace_name != NULL) {
+                    codegen_writeln(ctx, "    &%s%s,",
+                                    mod->module_prefix, stmt->as.import_stmt.namespace_name);
+                    total_statics++;
+                }
+                if (stmt->type == STMT_CONST) {
+                    if (module_find_export(mod, stmt->as.const_stmt.name)) continue;
+                    codegen_writeln(ctx, "    &%s%s,",
+                                    mod->module_prefix, stmt->as.const_stmt.name);
+                    total_statics++;
+                }
+                if (stmt->type == STMT_LET) {
+                    if (module_find_export(mod, stmt->as.let.name)) continue;
+                    codegen_writeln(ctx, "    &%s%s,",
+                                    mod->module_prefix, stmt->as.let.name);
+                    total_statics++;
+                }
+            }
+            mod = mod->next;
+        }
     }
     codegen_writeln(ctx, "};");
-    codegen_writeln(ctx, "hml_break_cycles(_statics, %d);", ctx->num_main_vars);
-    codegen_writeln(ctx, "hml_release_statics(_statics, %d);", ctx->num_main_vars);
+    codegen_writeln(ctx, "hml_break_cycles(_statics, %d);", total_statics);
+    codegen_writeln(ctx, "hml_release_statics(_statics, %d);", total_statics);
     codegen_indent_dec(ctx);
     codegen_writeln(ctx, "}");
 
