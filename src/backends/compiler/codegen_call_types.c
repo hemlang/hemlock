@@ -119,8 +119,7 @@ int codegen_call_types(CodegenContext *ctx, Expr *expr, char *result,
     if ((strcmp(func_name, "talloc") == 0 || strcmp(func_name, "__talloc") == 0) && num_args == 2) {
         // Check if first argument is a type name identifier
         Expr *type_expr = call_args[0];
-        char *type_arg = NULL;
-        int type_is_temp = 0;
+        const char *matched_type = NULL;
         if (type_expr->type == EXPR_IDENT) {
             const char *type_name = type_expr->as.ident.name;
             // List of valid type names
@@ -132,24 +131,31 @@ int codegen_call_types(CodegenContext *ctx, Expr *expr, char *result,
                 strcmp(type_name, "bool") == 0 || strcmp(type_name, "ptr") == 0 ||
                 strcmp(type_name, "rune") == 0 || strcmp(type_name, "byte") == 0 ||
                 strcmp(type_name, "integer") == 0 || strcmp(type_name, "number") == 0) {
-                // Type name - convert to string literal
-                type_arg = codegen_temp(ctx);
-                type_is_temp = 1;
-                codegen_writeln(ctx, "HmlValue %s = hml_val_string(\"%s\");", type_arg, type_name);
+                matched_type = type_name;
             }
         }
-        if (!type_arg) {
-            type_arg = codegen_expr(ctx, type_expr);
+        if (!matched_type) {
+            // Interpreter parity (#723): talloc() requires a type identifier,
+            // not a string like "i32" or an arbitrary value. Evaluate both
+            // arguments for side effects/exceptions, then raise the same
+            // catchable runtime error as the interpreter.
+            char *bad_type = codegen_expr(ctx, type_expr);
+            char *count_arg = codegen_expr(ctx, call_args[1]);
+            codegen_writeln(ctx, "hml_release(&%s);", bad_type);
+            codegen_writeln(ctx, "hml_release(&%s);", count_arg);
+            codegen_writeln(ctx, "hml_runtime_error(\"talloc() first argument must be a type\");");
+            codegen_writeln(ctx, "HmlValue %s = hml_val_null();", result);
+            free(bad_type);
+            free(count_arg);
+            return 1;
         }
+        char *type_arg = codegen_temp(ctx);
+        codegen_writeln(ctx, "HmlValue %s = hml_val_string(\"%s\");", type_arg, matched_type);
         char *count_arg = codegen_expr(ctx, call_args[1]);
         codegen_writeln(ctx, "HmlValue %s = hml_talloc(%s, %s);", result, type_arg, count_arg);
         codegen_writeln(ctx, "hml_release(&%s);", type_arg);
         codegen_writeln(ctx, "hml_release(&%s);", count_arg);
-        if (type_is_temp) {
-            free(type_arg);
-        } else {
-            free(type_arg);
-        }
+        free(type_arg);
         free(count_arg);
         return 1;
     }

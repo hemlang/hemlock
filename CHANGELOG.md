@@ -5,6 +5,14 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`hemlockc` `talloc()` string-argument parity** (#723): reject non-type-identifier first arguments (such as `talloc("i32", n)`) with the same catchable runtime error (`"talloc() first argument must be a type"`) as the interpreter instead of silently accepting string type names.
+- **`hemlockc` wrong-arity builtin error messages** (#753): report the expected vs. actual argument count (e.g., `ptr_offset() expects 3 arguments, got 2`) when calling a fixed-arity builtin with the wrong number of arguments instead of falling through to `"undefined function"`.
+- **Pointer/memory docs accuracy** (#722): fixed stale `talloc("i32", ...)`, 3-argument `ptr_write_i32`, 2-argument `ptr_read_i32`, and 2-argument `ptr_offset` examples in `docs/advanced/memory-ownership.md`, `docs/reference/builtins.md`, and `docs/reference/memory-api.md`.
+
 ## [2.20.1] - 2026-12-28
 
 ### Fixed

@@ -3607,6 +3607,89 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
             // Direct call path for imported functions and module functions
             // import_binding was already set above
 
+            // Check for wrong-arity calls to known builtins before reporting
+            // "undefined function" (or emitting a broken _modN_fn_* call in a
+            // module), since builtin dispatch above gates on exact argument
+            // counts (#753).
+            if (!import_binding &&
+                (!ctx->current_module ||
+                 (!module_find_export(ctx->current_module, call_name) &&
+                  !module_is_extern_fn(ctx->current_module, call_name))) &&
+                !(!ctx->current_module &&
+                  (codegen_is_main_func(ctx, call_name) ||
+                   codegen_is_extern_fn(ctx, call_name)))) {
+                static const struct {
+                    const char *name;
+                    int min_args;
+                    int max_args;  // -1 means unbounded
+                } builtin_arities[] = {
+                    {"alloc", 1, 1}, {"talloc", 2, 2}, {"realloc", 2, 2}, {"free", 1, 1},
+                    {"buffer", 1, 1}, {"buffer_ptr", 1, 1}, {"ptr_to_buffer", 2, 2},
+                    {"ptr_null", 0, 0}, {"ptr_offset", 3, 3},
+                    {"memset", 3, 3}, {"memcpy", 3, 3},
+                    {"sizeof", 1, 1}, {"typeof", 1, 1}, {"typeid", 1, 1}, {"to_string", 1, 1},
+                    {"ptr_read_i8", 1, 1}, {"ptr_read_i16", 1, 1}, {"ptr_read_i32", 1, 1}, {"ptr_read_i64", 1, 1},
+                    {"ptr_read_u8", 1, 1}, {"ptr_read_u16", 1, 1}, {"ptr_read_u32", 1, 1}, {"ptr_read_u64", 1, 1},
+                    {"ptr_read_f32", 1, 1}, {"ptr_read_f64", 1, 1}, {"ptr_read_ptr", 1, 1},
+                    {"ptr_deref_i8", 1, 1}, {"ptr_deref_i16", 1, 1}, {"ptr_deref_i32", 1, 1}, {"ptr_deref_i64", 1, 1},
+                    {"ptr_deref_u8", 1, 1}, {"ptr_deref_u16", 1, 1}, {"ptr_deref_u32", 1, 1}, {"ptr_deref_u64", 1, 1},
+                    {"ptr_deref_f32", 1, 1}, {"ptr_deref_f64", 1, 1}, {"ptr_deref_ptr", 1, 1},
+                    {"ptr_write_i8", 2, 2}, {"ptr_write_i16", 2, 2}, {"ptr_write_i32", 2, 2}, {"ptr_write_i64", 2, 2},
+                    {"ptr_write_u8", 2, 2}, {"ptr_write_u16", 2, 2}, {"ptr_write_u32", 2, 2}, {"ptr_write_u64", 2, 2},
+                    {"ptr_write_f32", 2, 2}, {"ptr_write_f64", 2, 2}, {"ptr_write_ptr", 2, 2},
+                    {"assert", 1, 2}, {"apply", 2, 2}, {"exec", 1, 2}, {"open", 1, 2}, {"open_fd", 1, 2},
+                    {"read_line", 0, 0}, {"fileno", 1, 1}, {"strerror", 0, 0},
+                    {"spawn", 1, -1}, {"spawn_with", 2, -1}, {"join", 1, 1}, {"detach", 1, 1},
+                    {"channel", 0, 1}, {"select", 1, 2}, {"task_debug_info", 1, 1},
+                    {"signal", 2, 2}, {"raise", 1, 1},
+                    {"callback", 2, 3}, {"callback_free", 1, 1}, {"ffi_sizeof", 1, 1},
+                    {"set_stack_limit", 1, 1}, {"get_stack_limit", 0, 0},
+                    {"string_byte_length", 1, 1}, {"string_concat_many", 1, 1},
+                    {"string_to_cstr", 1, 1}, {"cstr_to_string", 1, 1},
+                    {"atomic_load_i32", 1, 1}, {"atomic_load_i64", 1, 1},
+                    {"atomic_store_i32", 2, 2}, {"atomic_store_i64", 2, 2},
+                    {"atomic_add_i32", 2, 2}, {"atomic_add_i64", 2, 2},
+                    {"atomic_sub_i32", 2, 2}, {"atomic_sub_i64", 2, 2},
+                    {"atomic_and_i32", 2, 2}, {"atomic_and_i64", 2, 2},
+                    {"atomic_or_i32", 2, 2}, {"atomic_or_i64", 2, 2},
+                    {"atomic_xor_i32", 2, 2}, {"atomic_xor_i64", 2, 2},
+                    {"atomic_exchange_i32", 2, 2}, {"atomic_exchange_i64", 2, 2},
+                    {"atomic_cas_i32", 3, 3}, {"atomic_cas_i64", 3, 3},
+                    {"atomic_fence", 0, 0},
+                    {"bswap16", 1, 1}, {"bswap32", 1, 1}, {"bswap64", 1, 1},
+                    {"htons", 1, 1}, {"htonl", 1, 1}, {"htonll", 1, 1},
+                    {"ntohs", 1, 1}, {"ntohl", 1, 1}, {"ntohll", 1, 1},
+                    {"is_little_endian", 0, 0},
+                    {"read_u16_le", 2, 2}, {"read_u16_be", 2, 2},
+                    {"read_u32_le", 2, 2}, {"read_u32_be", 2, 2},
+                    {"read_u64_le", 2, 2}, {"read_u64_be", 2, 2},
+                    {"write_u16_le", 3, 3}, {"write_u16_be", 3, 3},
+                    {"write_u32_le", 3, 3}, {"write_u32_be", 3, 3},
+                    {"write_u64_le", 3, 3}, {"write_u64_be", 3, 3},
+                    {NULL, 0, 0}
+                };
+                for (int bi = 0; builtin_arities[bi].name != NULL; bi++) {
+                    if (strcmp(call_name, builtin_arities[bi].name) == 0) {
+                        int min_a = builtin_arities[bi].min_args;
+                        int max_a = builtin_arities[bi].max_args;
+                        int got = expr->as.call.num_args;
+                        if (min_a == max_a) {
+                            codegen_error(ctx, expr->line, "%s() expects %d %s, got %d",
+                                          call_name, min_a, min_a == 1 ? "argument" : "arguments", got);
+                        } else if (max_a < 0) {
+                            codegen_error(ctx, expr->line, "%s() expects at least %d %s, got %d",
+                                          call_name, min_a, min_a == 1 ? "argument" : "arguments", got);
+                        } else {
+                            codegen_error(ctx, expr->line, "%s() expects %d-%d arguments, got %d",
+                                          call_name, min_a, max_a, got);
+                        }
+                        codegen_writeln(ctx, "HmlValue %s = hml_val_null();", result);
+                        free(stable_call_name);
+                        return result;
+                    }
+                }
+            }
+
             // In the main file, a bare-name call that is not a builtin, local,
             // import, main function, or extern fn is undefined. Report a clean
             // compile-time error instead of emitting a call to a non-existent

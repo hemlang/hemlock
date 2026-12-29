@@ -54,10 +54,12 @@ free(p);                 // Your responsibility!
 ### Typed Allocation
 
 ```hemlock
-let arr = talloc("i32", 100);  // Allocate 100 i32s (400 bytes)
-ptr_write_i32(arr, 0, 42);     // Write to index 0
-let val = ptr_read_i32(arr, 0); // Read from index 0
-free(arr);                      // Still your responsibility
+let arr = talloc(i32, 100);                 // Allocate 100 i32s (400 bytes)
+ptr_write_i32(arr, 42);                     // Write to index 0
+let val = ptr_read_i32(arr);                // Read from index 0
+let elem1 = ptr_offset(arr, 1, 4);          // Pointer to index 1 (offset 1 * 4 bytes)
+ptr_write_i32(elem1, 99);                   // Write to index 1
+free(arr);                                  // Still your responsibility
 ```
 
 ### Buffers (Safe Alternative)
@@ -309,7 +311,7 @@ fn process_file() {
 let data = [1, 2, 3, 4, 5];
 
 // Over this (unless you need low-level control):
-let data = talloc("i32", 5);
+let data = talloc(i32, 5);
 // ... must remember to free ...
 ```
 
