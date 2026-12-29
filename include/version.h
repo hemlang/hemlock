@@ -10,13 +10,14 @@
 
 #define HEMLOCK_VERSION_MAJOR 2
 #define HEMLOCK_VERSION_MINOR 20
-#define HEMLOCK_VERSION_PATCH 0
+#define HEMLOCK_VERSION_PATCH 1
 
-#define HEMLOCK_VERSION "2.20.0"
+#define HEMLOCK_VERSION "2.20.1"
 #define HEMLOCK_VERSION_STRING "Hemlock v" HEMLOCK_VERSION
 
 /*
  * Version history:
+ *   2.20.1 - Fix hemlockc top-level import resolution in block-scoped closure captures (#748); fix libwebsockets per-context log_cx race that aborted concurrent WebSocket service threads.
  *   2.20.0 - Performance release: per-thread lock-free slab allocator replacing global mutex-locked pools; SIMD SwissTable-backed HashMap/Set; JSON SIMD scanning, shared object shapes, O(N) pretty(); hemlockc --lto/--cpu/--asyncify flags; @overflow(wrap/checked) annotation; @budget(max_allocs=N) with alloc_count()/alloc_bytes() in @stdlib/debug; hemlockc loop range-check elimination.
  *   2.19.0 - Embedding API for running Hemlock inside a host program (include/hemlock_embed.h, make embed); WebSocket transport moved from 10ms polling to condvar wakeups with shared lws transport (RTT ~10ms -> ~40us) and concurrency/timeout fixes (#728); runtime UAF/leak fixes, socket send/close safety, apply() dispatch (#727); hemlockc codegen and compiler performance work (#729); compiled dynamic-call parameter type checks for buffer/array/ptr and module functions (#734); block-scoped closure capture fixes (#725); symlinked hem_modules packages load correctly (#726); f32 arithmetic precision (#718), kill() error parity (#692), macOS Homebrew include-path fallbacks; ch.send() ownership docs (#717).
  *   2.18.0 - Object entries()/values() parity, chainable array sort()/reverse()/fill(), operand type-error conversion hints, and file-I/O docs (#710); WebSocket thread safety, message reassembly, queued accepts, and concurrent close/recv/send/accept lifetime hardening plus HTTP/streaming lws lifecycle serialization and IPv6/EOF socket parity (#711, #715); compiler/interpreter parity fixes across unboxing, closures, modules, FFI, and I/O (#714); shared-AST IC race, >32-binding double-free, top-level defer UAF, and wide-call stack overflow fixes (#713); hemlockc block-scoped let shadowing fix and interpreter worker-task drain on shutdown (#712).
