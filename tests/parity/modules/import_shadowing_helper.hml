@@ -1,0 +1,24 @@
+import { abs } from "@stdlib/math";
+
+export fn mod_unshadowed(x) {
+    return abs(x);
+}
+
+export fn mod_local_shadow() {
+    let abs = 700;
+    return abs;
+}
+
+export fn mod_param_shadow(abs) {
+    return abs + 1;
+}
+
+export fn mod_call_shadow() {
+    let abs = fn(x) { return x * 3; };
+    return abs(7);
+}
+
+export fn mod_closure_shadow(abs) {
+    let f = fn() { return abs + 5; };
+    return f();
+}

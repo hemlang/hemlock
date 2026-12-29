@@ -216,6 +216,7 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
             // the entry file; another module calling join() still means the
             // builtin there (#677).
             int user_shadows_builtin = codegen_is_local(ctx, fn_name) ||
+                                       codegen_is_local_shadowing_global(ctx, fn_name) ||
                                        (!ctx->current_module &&
                                         codegen_is_main_func(ctx, fn_name));
             if (!user_shadows_builtin) {
@@ -3204,41 +3205,24 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
         // Main file functions should use generic call path (hml_call_function)
         // to properly handle optional parameters with defaults
 
-        // Check if this is an imported function first (even if registered as local)
+        // Check if this is an imported function, unless shadowed by a genuine
+        // local, parameter, block variable, catch shadow, or captured local (#751).
+        int shadowed_by_local = codegen_is_local_shadowing_global(ctx, call_name);
         ImportBinding *import_binding = NULL;
-        if (ctx->current_module) {
-            import_binding = module_find_import(ctx->current_module, call_name);
-        } else {
-            import_binding = codegen_find_main_import(ctx, call_name);
+        if (!shadowed_by_local) {
+            if (ctx->current_module) {
+                import_binding = module_find_import(ctx->current_module, call_name);
+            } else {
+                import_binding = codegen_find_main_import(ctx, call_name);
+            }
         }
 
         // A name declared as a genuine body-local (`let` in this
-        // function/block) shadows a same-named top-level function. The
-        // inline and direct-call fast paths must be skipped for it, or the
-        // top-level function's body gets called/inlined instead of the
-        // local binding. A name whose most recent locals entry sits below
-        // locals_body_start (parameters, captures, names leaked from the
-        // main scope) is NOT a genuine shadow and keeps the fast paths.
-        int shadowed_by_scope_local = 0;
-        {
-            // Only inside functions: at the top level every fn definition is
-            // pre-registered as a local pointing at the function itself, so
-            // the fast paths are always correct there (blocks are covered by
-            // the scope check).
-            if (ctx->in_function) {
-                int last = -1;
-                for (int li = 0; li < ctx->num_locals; li++) {
-                    if (ctx->local_vars[li] && strcmp(ctx->local_vars[li], call_name) == 0) {
-                        last = li;
-                    }
-                }
-                shadowed_by_scope_local = (last >= ctx->locals_body_start);
-            }
-            if (!shadowed_by_scope_local && ctx->current_scope &&
-                scope_is_defined(ctx->current_scope, call_name)) {
-                shadowed_by_scope_local = 1;
-            }
-        }
+        // function/block) or parameter/shadow/captured-local shadows a
+        // same-named top-level function. The inline and direct-call fast paths
+        // must be skipped for it, or the top-level function's body gets
+        // called/inlined instead of the local binding.
+        int shadowed_by_scope_local = shadowed_by_local;
 
         // OPTIMIZATION: Function inlining for small pure functions
         // This eliminates function call overhead for simple helper functions
@@ -3504,7 +3488,7 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
             // Main file variable that's NOT a function definition (e.g., assigned closure)
             // Use generic call path to properly handle closures
             // Fall through to generic handling
-        } else if (codegen_is_local(ctx, call_name) && !import_binding &&
+        } else if ((codegen_is_local(ctx, call_name) || shadowed_by_local) && !import_binding &&
                    expr->as.call.arg_names == NULL) {  // Skip direct call when named args are used
             // Check if this local is actually a captured main file function - use direct call
             if (codegen_is_main_func(ctx, call_name) && !ctx->current_module &&
@@ -3598,9 +3582,12 @@ char* codegen_expr_call(CodegenContext *ctx, Expr *expr, char *result) {
             // Imported variable holding a function value (e.g., export let sleep = __sleep)
             // or imported variadic function: fall through to generic call path (hml_call_function)
         } else if (!import_binding && ctx->current_module &&
-                   module_find_export(ctx->current_module, call_name) &&
-                   module_find_export(ctx->current_module, call_name)->has_rest) {
-            // Intra-module variadic function: fall through to hml_call_function to pack rest args
+                   !module_is_extern_fn(ctx->current_module, call_name) &&
+                   (!module_find_export(ctx->current_module, call_name) ||
+                    !module_find_export(ctx->current_module, call_name)->is_function ||
+                    module_find_export(ctx->current_module, call_name)->has_rest)) {
+            // Intra-module variable holding a function value (private or exported, #752)
+            // or variadic function: fall through to hml_call_function
         } else if (expr->as.call.arg_names != NULL) {
             // Named arguments used - fall through to generic call path for runtime reordering
         } else {

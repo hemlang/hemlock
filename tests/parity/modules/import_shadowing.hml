@@ -1,0 +1,90 @@
+// Regression test for #751: locals, parameters, blocks, catch clauses, and
+// closures shadowing an imported symbol must resolve to the local binding,
+// while unshadowed references continue to resolve to the import.
+
+import { abs } from "@stdlib/math";
+import {
+    mod_unshadowed,
+    mod_local_shadow,
+    mod_param_shadow,
+    mod_call_shadow,
+    mod_closure_shadow
+} from "./import_shadowing_helper.hml";
+
+// 1. Function-local variable shadowing an import
+fn local_val() {
+    let abs = 100;
+    abs = abs + 5;
+    return abs;
+}
+
+// 2. Function parameter shadowing an import
+fn param_val(abs) {
+    return abs * 2;
+}
+
+// 3. Local function variable shadowing an imported function call
+fn local_call() {
+    let abs = fn(x) { return x + 1; };
+    return abs(10);
+}
+
+// 4. Parameter function shadowing an imported function call
+fn param_call(abs) {
+    return abs(-10);
+}
+
+// 5. Closure capturing a shadowed local (and nested closure + mutation)
+fn closure_local() {
+    let abs = 40;
+    let inc = fn() {
+        abs = abs + 2;
+    };
+    let read = fn() {
+        let inner = fn() { return abs; };
+        return inner();
+    };
+    inc();
+    return read();
+}
+
+// 6. Closure capturing a shadowed parameter
+fn closure_param(abs) {
+    let f = fn() { return abs + 10; };
+    return f();
+}
+
+// 7. Block-scoped variable and closure shadowing an import at top level
+let block_closure = null;
+let block_res = 0;
+{
+    let abs = 55;
+    block_res = abs;
+    block_closure = fn() { return abs; };
+}
+
+// 8. Catch variable shadowing an import
+let catch_res = "";
+try {
+    throw "caught_val";
+} catch (abs) {
+    catch_res = abs;
+}
+
+// 9. Unshadowed import still works in top-level, functions, and closures
+fn unshadowed_closure() {
+    let f = fn(x) { return abs(x); };
+    return f(-12);
+}
+
+print("local_val: " + local_val());
+print("param_val: " + param_val(150));
+print("local_call: " + local_call());
+print("param_call: " + param_call(fn(x) { return x + 100; }));
+print("closure_local: " + closure_local());
+print("closure_param: " + closure_param(88));
+print("block: " + block_res + " " + block_closure());
+print("catch: " + catch_res);
+print("unshadowed: " + abs(-9) + " " + unshadowed_closure());
+print("mod: " + mod_unshadowed(-4) + " " + mod_local_shadow() + " " +
+      mod_param_shadow(19) + " " + mod_call_shadow() + " " + mod_closure_shadow(30));
