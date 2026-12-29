@@ -72,11 +72,59 @@ static void hml_lws_init_logging(void) {
     pthread_mutex_unlock(&hml_lws_lifecycle_mutex);
 }
 
+#ifdef LLLF_LOG_CONTEXT_AWARE
+// Give each lws_context its own private lws_log_cx_t so its default vhost and
+// all accepted/client WSIs never touch the process-wide global log_cx during
+// lws_service() or lws_client_connect_via_info(). When libwebsockets is built
+// with LWS_MAX_SMP == 1 (the Debian/Ubuntu default), lwsl_refcount_cx() uses
+// non-atomic cx->refcount++ / -- with assert(cx->refcount); sharing the global
+// log_cx across concurrent server and client service threads causes lost
+// increments and SIGABRT on teardown.
+static int hml_lws_owned_log_cx_sentinel = 0;
+
+static lws_log_cx_t *hml_lws_alloc_log_cx(void) {
+    lws_log_cx_t *lcx = calloc(1, sizeof(*lcx));
+    if (!lcx) return NULL;
+    lcx->u.emit = lwsl_emit_stderr;
+    const char *verbose = getenv("LWS_VERBOSE");
+    lcx->lll_flags = (verbose && strcmp(verbose, "1") == 0)
+        ? (LLL_ERR | LLL_WARN | LLL_NOTICE)
+        : LLL_ERR;
+    lcx->opaque = &hml_lws_owned_log_cx_sentinel;
+    return lcx;
+}
+
+static void hml_lws_free_log_cx(lws_log_cx_t *lcx) {
+    if (!lcx || lcx->opaque != &hml_lws_owned_log_cx_sentinel) return;
+#if defined(LWS_MAX_SMP) && LWS_MAX_SMP > 1
+    if (lcx->inited == 2) {
+        pthread_mutex_destroy(&lcx->refcount_lock);
+    }
+#endif
+    free(lcx);
+}
+#endif
+
 static struct lws_context *hml_lws_create_context(const struct lws_context_creation_info *info) {
     pthread_mutex_lock(&hml_lws_lifecycle_mutex);
     hml_lws_configure_macos_ca_file();
     hml_runtime_pin_stdio();
+#ifdef LLLF_LOG_CONTEXT_AWARE
+    struct lws_context_creation_info local_info = *info;
+    lws_log_cx_t *lcx = NULL;
+    if (!local_info.log_cx) {
+        lcx = hml_lws_alloc_log_cx();
+        if (lcx) {
+            local_info.log_cx = lcx;
+        }
+    }
+    struct lws_context *ctx = lws_create_context(&local_info);
+    if (!ctx && lcx) {
+        hml_lws_free_log_cx(lcx);
+    }
+#else
     struct lws_context *ctx = lws_create_context(info);
+#endif
     pthread_mutex_unlock(&hml_lws_lifecycle_mutex);
     return ctx;
 }
@@ -84,7 +132,13 @@ static struct lws_context *hml_lws_create_context(const struct lws_context_creat
 static void hml_lws_context_destroy(struct lws_context *context) {
     if (!context) return;
     pthread_mutex_lock(&hml_lws_lifecycle_mutex);
+#ifdef LLLF_LOG_CONTEXT_AWARE
+    lws_log_cx_t *lcx = lwsl_context_get_cx(context);
+#endif
     lws_context_destroy(context);
+#ifdef LLLF_LOG_CONTEXT_AWARE
+    hml_lws_free_log_cx(lcx);
+#endif
     pthread_mutex_unlock(&hml_lws_lifecycle_mutex);
 }
 

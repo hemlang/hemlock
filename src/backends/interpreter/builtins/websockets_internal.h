@@ -13,11 +13,13 @@ void lws_init_logging(void);
 void lws_configure_macos_ca_file(void);
 const char *lws_context_error_message(void);
 
-// Serialize lws_create_context / lws_context_destroy across threads.
+// Serialize lws_create_context / lws_context_destroy across threads and assign
+// each context a private lws_log_cx_t on libwebsockets >= 4.3.
 // When libwebsockets is built with LWS_MAX_SMP == 1 (the Debian/Ubuntu default),
-// its global default log context refcount (lwsl_refcount_cx) is incremented and
-// decremented without a lock or atomics, causing concurrent context creation to
-// lose increments and later abort on Assertion `cx->refcount' failed.
+// lwsl_refcount_cx() mutates cx->refcount without a lock or atomics on every
+// context, vhost, and WSI lifecycle event; giving each single-threaded context
+// its own log_cx prevents concurrent service threads from racing on the global
+// default log_cx and aborting with Assertion `cx->refcount' failed.
 struct lws_context;
 struct lws_context_creation_info;
 struct lws_context *lws_create_context_locked(const struct lws_context_creation_info *info);
