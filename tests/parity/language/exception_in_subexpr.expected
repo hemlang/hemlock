@@ -1,0 +1,17 @@
+prop: prop
+idx_recv: idx_recv side=0
+idx_key: idx_key
+neg: neg
+bitnot: bitnot
+pre_inc_prop: pre_inc_prop
+pre_dec_idx: pre_dec_idx side=0
+post_inc_idx: post_inc_idx
+post_dec_prop: post_dec_prop
+or_lhs: or_lhs side=0
+nc_lhs: nc_lhs side=0
+tern_cond: tern_cond side=0
+callee: callee side=0
+str_arg: str_arg side=0
+buf_arg: buf_arg
+opt_idx: opt_idx
+opt_call: opt_call

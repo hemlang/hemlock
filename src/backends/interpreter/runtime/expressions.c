@@ -107,6 +107,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
         case EXPR_UNARY: {
             Value operand = eval_expr(expr->as.unary.operand, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(operand);
+                return val_null();
+            }
             Value unary_result = val_null();
 
             switch (expr->as.unary.op) {
@@ -193,6 +197,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
         case EXPR_TERNARY: {
             Value condition = eval_expr(expr->as.ternary.condition, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(condition);
+                return val_null();
+            }
             Value result;
             if (value_is_truthy(condition)) {
                 result = eval_expr(expr->as.ternary.true_expr, env, ctx);
@@ -249,6 +257,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             int saved_line = expr->line;
 
             Value object = eval_expr(expr->as.get_property.object, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object);
+                return val_null();
+            }
             const char *property = expr->as.get_property.property;
             Value result = {0};
 
@@ -444,7 +456,16 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             int saved_line = expr->line;
 
             Value object = eval_expr(expr->as.index.object, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object);
+                return val_null();
+            }
             Value index_val = eval_expr(expr->as.index.index, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object);
+                VALUE_RELEASE(index_val);
+                return val_null();
+            }
             Value result;
 
             // Restore line for any errors in this expression
@@ -594,7 +615,16 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
         case EXPR_INDEX_ASSIGN: {
             Value object = eval_expr(expr->as.index_assign.object, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object);
+                return val_null();
+            }
             Value index_val = eval_expr(expr->as.index_assign.index, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object);
+                VALUE_RELEASE(index_val);
+                return val_null();
+            }
             Value value = eval_expr(expr->as.index_assign.value, env, ctx);
 
             // A throw while evaluating any operand must not perform the store
@@ -1074,6 +1104,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
         case EXPR_SET_PROPERTY: {
             Value object = eval_expr(expr->as.set_property.object, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object);
+                return val_null();
+            }
             const char *property = expr->as.set_property.property;
             Value value = eval_expr(expr->as.set_property.value, env, ctx);
 
@@ -1222,14 +1256,31 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             if (operand->type == EXPR_IDENT) {
                 // Simple variable: ++x
                 Value old_val = env_get(env, operand->as.ident.name, ctx);  // Retains old value
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(old_val);
+                    return val_null();
+                }
                 Value new_val = value_add_one(old_val, ctx);
                 VALUE_RELEASE(old_val);  // Release old value after incrementing
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(new_val);
+                    return val_null();
+                }
                 env_set(env, operand->as.ident.name, new_val, ctx);
                 return new_val;
             } else if (operand->type == EXPR_INDEX) {
                 // Array/buffer/string index: ++arr[i]
                 Value object = eval_expr(operand->as.index.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 Value index_val = eval_expr(operand->as.index.index, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    VALUE_RELEASE(index_val);
+                    return val_null();
+                }
 
                 if (!is_integer(index_val)) {
                     VALUE_RELEASE(object);
@@ -1241,7 +1292,18 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
                 if (object.type == VAL_ARRAY) {
                     Value old_val = array_get(object.as.as_array, index, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     Value new_val = value_add_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     array_set(object.as.as_array, index, new_val, ctx);
                     VALUE_RELEASE(object);
                     VALUE_RELEASE(index_val);
@@ -1255,6 +1317,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             } else if (operand->type == EXPR_GET_PROPERTY) {
                 // Object property: ++obj.field (use inline cache from child expression)
                 Value object = eval_expr(operand->as.get_property.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 const char *property = operand->as.get_property.property;
                 if (object.type != VAL_OBJECT) {
                     VALUE_RELEASE(object);
@@ -1267,6 +1333,11 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
                     Value new_val = value_add_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        return val_null();
+                    }
                     obj->fields[idx].value = new_val;
                     VALUE_RELEASE(object);
                     return new_val;
@@ -1285,13 +1356,30 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
             if (operand->type == EXPR_IDENT) {
                 Value old_val = env_get(env, operand->as.ident.name, ctx);  // Retains old value
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(old_val);
+                    return val_null();
+                }
                 Value new_val = value_sub_one(old_val, ctx);
                 VALUE_RELEASE(old_val);  // Release old value after decrementing
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(new_val);
+                    return val_null();
+                }
                 env_set(env, operand->as.ident.name, new_val, ctx);
                 return new_val;
             } else if (operand->type == EXPR_INDEX) {
                 Value object = eval_expr(operand->as.index.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 Value index_val = eval_expr(operand->as.index.index, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    VALUE_RELEASE(index_val);
+                    return val_null();
+                }
 
                 if (!is_integer(index_val)) {
                     VALUE_RELEASE(object);
@@ -1303,7 +1391,18 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
                 if (object.type == VAL_ARRAY) {
                     Value old_val = array_get(object.as.as_array, index, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     Value new_val = value_sub_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     array_set(object.as.as_array, index, new_val, ctx);
                     VALUE_RELEASE(object);
                     VALUE_RELEASE(index_val);
@@ -1317,6 +1416,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             } else if (operand->type == EXPR_GET_PROPERTY) {
                 // Object property: --obj.field (use inline cache from child expression)
                 Value object = eval_expr(operand->as.get_property.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 const char *property = operand->as.get_property.property;
                 if (object.type != VAL_OBJECT) {
                     VALUE_RELEASE(object);
@@ -1329,6 +1432,11 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
                     Value new_val = value_sub_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        return val_null();
+                    }
                     obj->fields[idx].value = new_val;
                     VALUE_RELEASE(object);
                     return new_val;
@@ -1348,13 +1456,31 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
             if (operand->type == EXPR_IDENT) {
                 Value old_val = env_get(env, operand->as.ident.name, ctx);  // Retains old value
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(old_val);
+                    return val_null();
+                }
                 Value new_val = value_add_one(old_val, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(old_val);
+                    VALUE_RELEASE(new_val);
+                    return val_null();
+                }
                 env_set(env, operand->as.ident.name, new_val, ctx);
                 // Return old value (still retained from env_get, caller now owns it)
                 return old_val;
             } else if (operand->type == EXPR_INDEX) {
                 Value object = eval_expr(operand->as.index.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 Value index_val = eval_expr(operand->as.index.index, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    VALUE_RELEASE(index_val);
+                    return val_null();
+                }
 
                 if (!is_integer(index_val)) {
                     VALUE_RELEASE(object);
@@ -1366,7 +1492,18 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
                 if (object.type == VAL_ARRAY) {
                     Value old_val = array_get(object.as.as_array, index, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     Value new_val = value_add_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     array_set(object.as.as_array, index, new_val, ctx);
                     VALUE_RELEASE(object);
                     VALUE_RELEASE(index_val);
@@ -1380,6 +1517,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             } else if (operand->type == EXPR_GET_PROPERTY) {
                 // Object property: obj.field++ (use inline cache from child expression)
                 Value object = eval_expr(operand->as.get_property.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 const char *property = operand->as.get_property.property;
                 if (object.type != VAL_OBJECT) {
                     VALUE_RELEASE(object);
@@ -1392,6 +1533,11 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
                     Value new_val = value_add_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        return val_null();
+                    }
                     obj->fields[idx].value = new_val;
                     VALUE_RETAIN(old_val);  // Retain for caller
                     VALUE_RELEASE(object);
@@ -1412,13 +1558,31 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
             if (operand->type == EXPR_IDENT) {
                 Value old_val = env_get(env, operand->as.ident.name, ctx);  // Retains old value
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(old_val);
+                    return val_null();
+                }
                 Value new_val = value_sub_one(old_val, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(old_val);
+                    VALUE_RELEASE(new_val);
+                    return val_null();
+                }
                 env_set(env, operand->as.ident.name, new_val, ctx);
                 // Return old value (still retained from env_get, caller now owns it)
                 return old_val;
             } else if (operand->type == EXPR_INDEX) {
                 Value object = eval_expr(operand->as.index.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 Value index_val = eval_expr(operand->as.index.index, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    VALUE_RELEASE(index_val);
+                    return val_null();
+                }
 
                 if (!is_integer(index_val)) {
                     VALUE_RELEASE(object);
@@ -1430,7 +1594,18 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
                 if (object.type == VAL_ARRAY) {
                     Value old_val = array_get(object.as.as_array, index, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     Value new_val = value_sub_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        VALUE_RELEASE(index_val);
+                        return val_null();
+                    }
                     array_set(object.as.as_array, index, new_val, ctx);
                     VALUE_RELEASE(object);
                     VALUE_RELEASE(index_val);
@@ -1444,6 +1619,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             } else if (operand->type == EXPR_GET_PROPERTY) {
                 // Object property: obj.field-- (use inline cache from child expression)
                 Value object = eval_expr(operand->as.get_property.object, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object);
+                    return val_null();
+                }
                 const char *property = operand->as.get_property.property;
                 if (object.type != VAL_OBJECT) {
                     VALUE_RELEASE(object);
@@ -1456,6 +1635,11 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 if (idx >= 0) {
                     Value old_val = obj->fields[idx].value;
                     Value new_val = value_sub_one(old_val, ctx);
+                    if (ctx->exception_state.is_throwing) {
+                        VALUE_RELEASE(new_val);
+                        VALUE_RELEASE(object);
+                        return val_null();
+                    }
                     obj->fields[idx].value = new_val;
                     VALUE_RETAIN(old_val);  // Retain for caller
                     VALUE_RELEASE(object);
@@ -1557,6 +1741,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
         case EXPR_AWAIT: {
             // Evaluate the expression
             Value awaited = eval_expr(expr->as.await_expr.awaited_expr, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(awaited);
+                return val_null();
+            }
 
             // If it's a task handle, automatically join it
             if (awaited.type == VAL_TASK) {
@@ -1574,6 +1762,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
         case EXPR_OPTIONAL_CHAIN: {
             // Evaluate the object expression
             Value object_val = eval_expr(expr->as.optional_chain.object, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(object_val);
+                return val_null();
+            }
 
             // If object is null, short-circuit and return null
             if (object_val.type == VAL_NULL) {
@@ -1663,6 +1855,14 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                     args = hml_xmalloc(sizeof(Value) * num_args);
                     for (int i = 0; i < num_args; i++) {
                         args[i] = eval_expr(expr->as.optional_chain.args[i], env, ctx);
+                        if (ctx->exception_state.is_throwing) {
+                            for (int j = 0; j <= i; j++) {
+                                VALUE_RELEASE(args[j]);
+                            }
+                            free(args);
+                            VALUE_RELEASE(object_val);
+                            return val_null();
+                        }
                     }
                 }
 
@@ -1742,6 +1942,11 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
             } else {
                 // Optional indexing: obj?.[index] or obj?[index]
                 Value index_val = eval_expr(expr->as.optional_chain.index, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(object_val);
+                    VALUE_RELEASE(index_val);
+                    return val_null();
+                }
                 Value result;
 
                 // Object: string or coerced string-key lookup, returns null on miss
@@ -1830,6 +2035,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
         case EXPR_NULL_COALESCE: {
             // Evaluate the left operand
             Value left_val = eval_expr(expr->as.null_coalesce.left, env, ctx);
+            if (ctx->exception_state.is_throwing) {
+                VALUE_RELEASE(left_val);
+                return val_null();
+            }
 
             // If left is not null, return it
             if (left_val.type != VAL_NULL) {

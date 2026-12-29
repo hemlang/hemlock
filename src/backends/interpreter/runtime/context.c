@@ -541,6 +541,11 @@ void runtime_error(ExecutionContext *ctx, const char *format, ...) {
 
     // Set exception state for catchable errors
     if (ctx) {
+        // Do not overwrite an already-active exception (e.g. a downstream
+        // type error triggered by a val_null() placeholder during unwinding).
+        if (ctx->exception_state.is_throwing) {
+            return;
+        }
 
         // If we have location info in context, use it to format a better error
         if (ctx->current_line > 0) {
@@ -577,6 +582,9 @@ void runtime_error_at(ExecutionContext *ctx, int line, const char *format, ...) 
 
     // Set exception state for catchable errors
     if (ctx) {
+        if (ctx->exception_state.is_throwing) {
+            return;
+        }
         ctx->exception_state.exception_value = val_string(full_buffer);
         ctx->exception_state.is_throwing = 1;
     } else {
@@ -599,6 +607,10 @@ void runtime_error_with_context(ExecutionContext *ctx, const char *file, int lin
 
     // Set exception state for catchable errors
     if (ctx) {
+        if (ctx->exception_state.is_throwing) {
+            free(formatted);
+            return;
+        }
         ctx->exception_state.exception_value = val_string(formatted);
         ctx->exception_state.is_throwing = 1;
     } else {
