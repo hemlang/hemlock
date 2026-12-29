@@ -5,6 +5,12 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Interpreter overwriting active exceptions thrown inside sub-expressions** (#721): check `ctx->exception_state.is_throwing` immediately after sub-expression evaluation in unary, property-access, index, index/property assignment, prefix/postfix `++`/`--`, ternary, logical `&&`/`||`, null-coalesce `??`, optional-chain, `await`, callee, and built-in/buffer method argument paths (and prevent `runtime_error*` from clobbering an already-active exception), preserving the original thrown value and avoiding secondary side effects or process aborts.
+
 ## [2.20.1] - 2026-12-28
 
 ### Fixed

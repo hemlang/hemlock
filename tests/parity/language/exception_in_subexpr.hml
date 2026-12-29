@@ -1,0 +1,128 @@
+// Verify exceptions thrown inside sub-expressions propagate intact without
+// being overwritten by downstream type/null errors or evaluating later operands.
+
+fn boom(tag: string) {
+    throw tag;
+}
+
+let side = 0;
+fn touch(val) {
+    side = side + 1;
+    return val;
+}
+
+// 1. Property access on throwing expression
+try {
+    let x = boom("prop").foo;
+} catch (e) {
+    print("prop: " + e);
+}
+
+// 2. Index on throwing receiver / throwing index
+try {
+    let x = boom("idx_recv")[touch(0)];
+} catch (e) {
+    print("idx_recv: " + e + " side=" + side);
+}
+
+try {
+    let arr = [1, 2, 3];
+    let x = arr[boom("idx_key")];
+} catch (e) {
+    print("idx_key: " + e);
+}
+
+// 3. Unary operators on throwing expression
+try {
+    let x = -boom("neg");
+} catch (e) {
+    print("neg: " + e);
+}
+
+try {
+    let x = ~boom("bitnot");
+} catch (e) {
+    print("bitnot: " + e);
+}
+
+// 4. Prefix/postfix ++/-- on throwing receiver or index
+try {
+    let x = ++boom("pre_inc_prop").n;
+} catch (e) {
+    print("pre_inc_prop: " + e);
+}
+
+try {
+    let x = --boom("pre_dec_idx")[touch(0)];
+} catch (e) {
+    print("pre_dec_idx: " + e + " side=" + side);
+}
+
+try {
+    let a = [10];
+    let x = a[boom("post_inc_idx")]++;
+} catch (e) {
+    print("post_inc_idx: " + e);
+}
+
+try {
+    let x = boom("post_dec_prop").n--;
+} catch (e) {
+    print("post_dec_prop: " + e);
+}
+
+// 5. Short-circuit & null-coalesce & ternary must not evaluate RHS on throw
+try {
+    let x = boom("or_lhs") || touch(true);
+} catch (e) {
+    print("or_lhs: " + e + " side=" + side);
+}
+
+try {
+    let x = boom("nc_lhs") ?? touch(99);
+} catch (e) {
+    print("nc_lhs: " + e + " side=" + side);
+}
+
+try {
+    let x = boom("tern_cond") ? touch(1) : touch(2);
+} catch (e) {
+    print("tern_cond: " + e + " side=" + side);
+}
+
+// 6. Callee and builtin-method argument throws
+try {
+    let x = boom("callee")(touch(1));
+} catch (e) {
+    print("callee: " + e + " side=" + side);
+}
+
+try {
+    let s = "hello";
+    let x = s.slice(boom("str_arg"), touch(3));
+} catch (e) {
+    print("str_arg: " + e + " side=" + side);
+}
+
+try {
+    let b = buffer(8);
+    let x = b.slice(boom("buf_arg"));
+    free(b);
+} catch (e) {
+    print("buf_arg: " + e);
+}
+
+// 7. Optional chain index / call argument throws
+try {
+    let arr = [1, 2];
+    let x = arr?.[boom("opt_idx")];
+} catch (e) {
+    print("opt_idx: " + e);
+}
+
+try {
+    let f = fn(a) { return a; };
+    let x = f?.(boom("opt_call"));
+} catch (e) {
+    print("opt_call: " + e);
+}

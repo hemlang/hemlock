@@ -79,6 +79,12 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         args = (expr->as.call.num_args <= 8) ? method_stack_args : hml_xmalloc(sizeof(Value) * expr->as.call.num_args);
                         for (int i = 0; i < expr->as.call.num_args; i++) {
                             args[i] = eval_expr(expr->as.call.args[i], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                for (int j = 0; j <= i; j++) VALUE_RELEASE(args[j]);
+                                if (args != method_stack_args) free(args);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                         }
                     }
 
@@ -105,6 +111,12 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         args = (expr->as.call.num_args <= 8) ? method_stack_args : hml_xmalloc(sizeof(Value) * expr->as.call.num_args);
                         for (int i = 0; i < expr->as.call.num_args; i++) {
                             args[i] = eval_expr(expr->as.call.args[i], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                for (int j = 0; j <= i; j++) VALUE_RELEASE(args[j]);
+                                if (args != method_stack_args) free(args);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                         }
                     }
 
@@ -131,6 +143,12 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         args = (expr->as.call.num_args <= 8) ? method_stack_args : hml_xmalloc(sizeof(Value) * expr->as.call.num_args);
                         for (int i = 0; i < expr->as.call.num_args; i++) {
                             args[i] = eval_expr(expr->as.call.args[i], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                for (int j = 0; j <= i; j++) VALUE_RELEASE(args[j]);
+                                if (args != method_stack_args) free(args);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                         }
                     }
 
@@ -157,6 +175,12 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         args = (expr->as.call.num_args <= 8) ? method_stack_args : hml_xmalloc(sizeof(Value) * expr->as.call.num_args);
                         for (int i = 0; i < expr->as.call.num_args; i++) {
                             args[i] = eval_expr(expr->as.call.args[i], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                for (int j = 0; j <= i; j++) VALUE_RELEASE(args[j]);
+                                if (args != method_stack_args) free(args);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                         }
                     }
 
@@ -200,9 +224,25 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                             return val_null();
                         }
                         Value start_val = eval_expr(expr->as.call.args[0], env, ctx);
+                        if (ctx->exception_state.is_throwing) {
+                            VALUE_RELEASE(start_val);
+                            VALUE_RELEASE(method_self);
+                            return val_null();
+                        }
                         Buffer *buf = method_self.as.as_buffer;
+                        int32_t end = buf->length;
+                        if (num_args == 2) {
+                            Value end_val = eval_expr(expr->as.call.args[1], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                VALUE_RELEASE(start_val);
+                                VALUE_RELEASE(end_val);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
+                            end = value_to_int(end_val);
+                            VALUE_RELEASE(end_val);
+                        }
                         int32_t start = value_to_int(start_val);
-                        int32_t end = (num_args == 2) ? value_to_int(eval_expr(expr->as.call.args[1], env, ctx)) : buf->length;
                         VALUE_RELEASE(start_val);
 
                         // Clamp bounds
@@ -248,8 +288,21 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                                 return val_null();
                             }
                             Value off_val = eval_expr(expr->as.call.args[0], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                VALUE_RELEASE(off_val); VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                             Value src_val = eval_expr(expr->as.call.args[1], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                VALUE_RELEASE(off_val); VALUE_RELEASE(src_val); VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                             Value len_val = eval_expr(expr->as.call.args[2], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                VALUE_RELEASE(off_val); VALUE_RELEASE(src_val); VALUE_RELEASE(len_val);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                             if (!is_integer(off_val)) {
                                 // value_to_int() exits the process on a non-integer
                                 runtime_error(ctx, "buffer.%s: offset must be an integer", method);
@@ -291,7 +344,15 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                             return val_null();
                         }
                         Value off_val = eval_expr(expr->as.call.args[0], env, ctx);
+                        if (ctx->exception_state.is_throwing) {
+                            VALUE_RELEASE(off_val); VALUE_RELEASE(method_self);
+                            return val_null();
+                        }
                         Value val_arg = eval_expr(expr->as.call.args[1], env, ctx);
+                        if (ctx->exception_state.is_throwing) {
+                            VALUE_RELEASE(off_val); VALUE_RELEASE(val_arg); VALUE_RELEASE(method_self);
+                            return val_null();
+                        }
                         if (!is_integer(off_val)) {
                             // value_to_int() exits the process on a non-integer
                             runtime_error(ctx, "buffer.%s: offset must be an integer", method);
@@ -405,7 +466,16 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                                 return val_null();
                             }
                             Value off_val = eval_expr(expr->as.call.args[0], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                VALUE_RELEASE(off_val); VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                             Value len_val = eval_expr(expr->as.call.args[1], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                VALUE_RELEASE(off_val); VALUE_RELEASE(len_val);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                             if (!is_integer(off_val)) {
                                 // value_to_int() exits the process on a non-integer
                                 runtime_error(ctx, "buffer.%s: offset must be an integer", method);
@@ -450,6 +520,10 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                             return val_null();
                         }
                         Value off_val = eval_expr(expr->as.call.args[0], env, ctx);
+                        if (ctx->exception_state.is_throwing) {
+                            VALUE_RELEASE(off_val); VALUE_RELEASE(method_self);
+                            return val_null();
+                        }
                         if (!is_integer(off_val)) {
                             // value_to_int() exits the process on a non-integer
                             runtime_error(ctx, "buffer.%s: offset must be an integer", method);
@@ -560,6 +634,12 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         args = (expr->as.call.num_args <= 8) ? method_stack_args : hml_xmalloc(sizeof(Value) * expr->as.call.num_args);
                         for (int i = 0; i < expr->as.call.num_args; i++) {
                             args[i] = eval_expr(expr->as.call.args[i], env, ctx);
+                            if (ctx->exception_state.is_throwing) {
+                                for (int j = 0; j <= i; j++) VALUE_RELEASE(args[j]);
+                                if (args != method_stack_args) free(args);
+                                VALUE_RELEASE(method_self);
+                                return val_null();
+                            }
                         }
                     }
 
@@ -603,6 +683,12 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                                 args = malloc(sizeof(Value) * expr->as.call.num_args);
                                 for (int i = 0; i < expr->as.call.num_args; i++) {
                                     args[i] = eval_expr(expr->as.call.args[i], env, ctx);
+                                    if (ctx->exception_state.is_throwing) {
+                                        for (int j = 0; j <= i; j++) VALUE_RELEASE(args[j]);
+                                        free(args);
+                                        VALUE_RELEASE(method_self);
+                                        return val_null();
+                                    }
                                 }
                             }
 
@@ -643,6 +729,13 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                 }
             } else {
                 func = eval_expr(expr->as.call.func, env, ctx);
+                if (ctx->exception_state.is_throwing) {
+                    VALUE_RELEASE(func);
+                    if (is_method_call) {
+                        VALUE_RELEASE(method_self);
+                    }
+                    return val_null();
+                }
             }
 
             // Check for optional chain short-circuit: obj?.method(args) when obj is null
@@ -684,6 +777,9 @@ Value eval_call_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
                         }
                         if (args_on_heap) free(args);
                         VALUE_RELEASE(func);
+                        if (is_method_call) {
+                            VALUE_RELEASE(method_self);
+                        }
                         return val_null();
                     }
                 }
