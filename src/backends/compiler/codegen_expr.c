@@ -109,9 +109,8 @@ static void emit_closure_env_set(CodegenContext *ctx, const char *env_name,
  */
 static void emit_capture(CodegenContext *ctx, const char *env_name,
                          int index, const char *var) {
-    if ((ctx->current_module && codegen_is_local(ctx, var)) ||
-        (ctx->current_scope && scope_is_defined(ctx->current_scope, var)) ||
-        codegen_is_shadow(ctx, var)) {
+    if (codegen_is_local_shadowing_global(ctx, var) ||
+        (ctx->current_module && codegen_is_local(ctx, var))) {
         char *safe_cap = codegen_sanitize_ident(var);
         emit_closure_env_set(ctx, env_name, index, safe_cap, var);
         free(safe_cap);
@@ -464,17 +463,17 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             char *safe_var_name = NULL;
             const char *var_name = expr->as.assign.name;
             char prefixed_name[CODEGEN_MANGLED_NAME_SIZE];
-            if (ctx->current_module && !codegen_is_local(ctx, var_name)) {
+            if (codegen_is_shadow(ctx, var_name) || codegen_is_block_local(ctx, var_name)) {
+                // Shadow variable (like catch param) or a block's own `let`,
+                // which hides a top-level/module variable of the same name -
+                // use sanitized bare name, as reads do
+                safe_var_name = codegen_sanitize_ident(var_name);
+                var_name = safe_var_name;
+            } else if (ctx->current_module && !codegen_is_local(ctx, var_name)) {
                 // Module context - use module prefix
                 snprintf(prefixed_name, sizeof(prefixed_name), "%s%s",
                         ctx->current_module->module_prefix, var_name);
                 var_name = prefixed_name;
-            } else if (codegen_is_shadow(ctx, var_name) || codegen_is_block_local(ctx, var_name)) {
-                // Shadow variable (like catch param) or a block's own `let`,
-                // which hides a top-level variable of the same name - use
-                // sanitized bare name, as reads do
-                safe_var_name = codegen_sanitize_ident(var_name);
-                var_name = safe_var_name;
             } else if (codegen_is_local(ctx, var_name) && (ctx->current_module || ctx->in_function || !codegen_is_main_var(ctx, var_name))) {
                 // Local variable - use sanitized bare name
                 // In module/function context, locals always shadow main vars
@@ -1114,6 +1113,7 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                 closure->captured_vars = NULL;
                 closure->num_captured = 0;
                 closure->shared_env_indices = NULL;
+                closure->captured_is_local = NULL;
                 int num_required = count_required_params(expr->as.function.param_defaults, expr->as.function.num_params);
                 int has_rest = expr->as.function.rest_param ? 1 : 0;
                 codegen_writeln(ctx, "HmlValue %s = hml_val_function_rest((void*)%s, %d, %d, %d, %d);",
@@ -1122,18 +1122,22 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                 // Store the captured variable names and their shared env indices
                 closure->captured_vars = malloc(captured->num_vars * sizeof(char*));
                 closure->shared_env_indices = malloc(captured->num_vars * sizeof(int));
-                if (!closure->captured_vars || !closure->shared_env_indices) {
+                closure->captured_is_local = calloc(captured->num_vars, sizeof(uint8_t));
+                if (!closure->captured_vars || !closure->shared_env_indices || !closure->captured_is_local) {
                     codegen_error(ctx, 0, "Memory allocation failed for closure captured vars");
                     free(closure->captured_vars);
                     free(closure->shared_env_indices);
+                    free(closure->captured_is_local);
                     closure->captured_vars = NULL;
                     closure->shared_env_indices = NULL;
+                    closure->captured_is_local = NULL;
                     closure->num_captured = 0;
                 } else {
                     closure->num_captured = captured->num_vars;
                     for (int i = 0; i < captured->num_vars; i++) {
                         closure->captured_vars[i] = strdup(captured->vars[i]);
                         closure->shared_env_indices[i] = shared_env_get_index(ctx, captured->vars[i]);
+                        closure->captured_is_local[i] = codegen_is_local_shadowing_global(ctx, captured->vars[i]) ? 1 : 0;
                     }
                 }
 
@@ -1157,8 +1161,13 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
             } else {
                 // No shared environment - create a per-closure environment (original behavior)
                 closure->captured_vars = malloc(captured->num_vars * sizeof(char*));
-                if (!closure->captured_vars) {
+                closure->captured_is_local = calloc(captured->num_vars, sizeof(uint8_t));
+                if (!closure->captured_vars || !closure->captured_is_local) {
                     codegen_error(ctx, 0, "Memory allocation failed for closure captured vars");
+                    free(closure->captured_vars);
+                    free(closure->captured_is_local);
+                    closure->captured_vars = NULL;
+                    closure->captured_is_local = NULL;
                     closure->num_captured = 0;
                 } else {
                     closure->num_captured = captured->num_vars;
@@ -1166,6 +1175,9 @@ char* codegen_expr_with_binding(CodegenContext *ctx, Expr *expr, const char *bin
                 closure->shared_env_indices = NULL;  // Not using shared environment
                 for (int i = 0; i < closure->num_captured; i++) {
                     closure->captured_vars[i] = strdup(captured->vars[i]);
+                    closure->captured_is_local[i] =
+                        (binding && strcmp(binding, captured->vars[i]) == 0) ||
+                        codegen_is_local_shadowing_global(ctx, captured->vars[i]) ? 1 : 0;
                 }
 
                 int env_id = ctx->temp_counter;

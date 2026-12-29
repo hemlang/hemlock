@@ -1,0 +1,10 @@
+local_val: 105
+param_val: 300
+local_call: 11
+param_call: 90
+closure_local: 42
+closure_param: 98
+block: 55 55
+catch: caught_val
+unshadowed: 9.0 12.0
+mod: 4.0 700 20 21 35

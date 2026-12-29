@@ -113,6 +113,12 @@ void funcgen_add_params(CodegenContext *ctx, Expr *func);
 // Check if a variable name is a function parameter (cannot be unboxed)
 int codegen_is_func_param(CodegenContext *ctx, const char *name);
 
+// Check if a variable name is genuinely bound locally in the current scope or
+// function (block local, catch/inline shadow, parameter, body-local `let`/
+// `const`, or closure capture of an enclosing local), and therefore shadows any
+// top-level import or module export of the same name.
+int codegen_is_local_shadowing_global(CodegenContext *ctx, const char *name);
+
 // Apply default values for optional parameters
 void funcgen_apply_defaults(CodegenContext *ctx, Expr *func);
 

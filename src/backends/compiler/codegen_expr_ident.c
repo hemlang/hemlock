@@ -814,13 +814,16 @@ handle_variable:
             }
         }
 
-        // Check if this is an imported symbol
+        // Check if this is an imported symbol (unless shadowed by a genuine
+        // local, parameter, block variable, or catch/inline shadow).
         ImportBinding *import_binding = NULL;
-        if (ctx->current_module) {
-            import_binding = module_find_import(ctx->current_module, expr->as.ident.name);
-        } else {
-            // In main file - check main imports
-            import_binding = codegen_find_main_import(ctx, expr->as.ident.name);
+        if (!codegen_is_local_shadowing_global(ctx, expr->as.ident.name)) {
+            if (ctx->current_module) {
+                import_binding = module_find_import(ctx->current_module, expr->as.ident.name);
+            } else {
+                // In main file - check main imports
+                import_binding = codegen_find_main_import(ctx, expr->as.ident.name);
+            }
         }
 
         if (import_binding) {

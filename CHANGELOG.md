@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Interpreter overwriting active exceptions thrown inside sub-expressions** (#721): check `ctx->exception_state.is_throwing` immediately after sub-expression evaluation in unary, property-access, index, index/property assignment, prefix/postfix `++`/`--`, ternary, logical `&&`/`||`, null-coalesce `??`, optional-chain, `await`, callee, and built-in/buffer method argument paths (and prevent `runtime_error*` from clobbering an already-active exception), preserving the original thrown value and avoiding secondary side effects or process aborts.
+- **`hemlockc` locals, parameters, blocks, catch clauses, and closures shadowing an imported symbol** (#751): track genuine local bindings via `codegen_is_local_shadowing_global()` and per-capture `ClosureInfo.captured_is_local`, so reads, writes, calls, shared-env seeding, and closure captures resolve to the local binding rather than the shadowed import while keeping unshadowed imports on their module-prefixed globals.
+- **`hemlockc` calling a module-level variable holding a function inside an imported module** (#752): route intra-module calls to private or exported non-function module-level bindings through `hml_call_function` instead of emitting a nonexistent direct `_modN_fn_<name>` C call.
 
 ## [2.20.1] - 2026-12-28
 

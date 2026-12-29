@@ -39,6 +39,7 @@ struct ClosureInfo {
     char **captured_vars;   // Names of captured variables
     int num_captured;       // Number of captured variables
     int *shared_env_indices;  // Indices into shared env for each captured var, or NULL if not using shared env
+    uint8_t *captured_is_local;  // Per-capture flag: 1 if captured from a local/param/block/shadow (shadows imports/exports)
     Expr *func_expr;        // The function expression
     CompiledModule *source_module;  // Module where closure was defined (for function resolution)
     int64_t budget_max_allocs;      // @budget(max_allocs = N): >= 0 enforces limit, -1 = none

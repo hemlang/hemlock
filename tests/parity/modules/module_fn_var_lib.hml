@@ -1,0 +1,27 @@
+// Helper module for #752: calling private & exported module-level variables
+// holding functions/closures from within the module.
+
+let private_cb = null;
+export let exported_cb = null;
+
+export fn set_private(f) {
+    private_cb = f;
+}
+
+export fn set_exported(f) {
+    exported_cb = f;
+}
+
+export fn call_private(x) {
+    if (private_cb != null) {
+        return private_cb(x);
+    }
+    return -1;
+}
+
+export fn call_exported(x) {
+    if (exported_cb != null) {
+        return exported_cb(x);
+    }
+    return -1;
+}
