@@ -62,6 +62,10 @@ Value eval_expr(Expr *expr, Environment *env, ExecutionContext *ctx);
 Value eval_binary_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
     if (expr->as.binary.op == OP_AND) {
         Value left = eval_expr(expr->as.binary.left, env, ctx);
+        if (ctx->exception_state.is_throwing) {
+            VALUE_RELEASE(left);
+            return val_null();
+        }
         if (!value_is_truthy(left)) {
             VALUE_RELEASE(left);  // Release left before returning
             return val_bool(0);
@@ -69,6 +73,10 @@ Value eval_binary_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
         VALUE_RELEASE(left);  // Release left after checking
         Value right = eval_expr(expr->as.binary.right, env, ctx);
+        if (ctx->exception_state.is_throwing) {
+            VALUE_RELEASE(right);
+            return val_null();
+        }
         int result = value_is_truthy(right);
         VALUE_RELEASE(right);  // Release right before returning
         return val_bool(result);
@@ -76,6 +84,10 @@ Value eval_binary_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
     if (expr->as.binary.op == OP_OR) {
         Value left = eval_expr(expr->as.binary.left, env, ctx);
+        if (ctx->exception_state.is_throwing) {
+            VALUE_RELEASE(left);
+            return val_null();
+        }
         if (value_is_truthy(left)) {
             VALUE_RELEASE(left);  // Release left before returning
             return val_bool(1);
@@ -83,6 +95,10 @@ Value eval_binary_expr(Expr *expr, Environment *env, ExecutionContext *ctx) {
 
         VALUE_RELEASE(left);  // Release left after checking
         Value right = eval_expr(expr->as.binary.right, env, ctx);
+        if (ctx->exception_state.is_throwing) {
+            VALUE_RELEASE(right);
+            return val_null();
+        }
         int result = value_is_truthy(right);
         VALUE_RELEASE(right);  // Release right before returning
         return val_bool(result);
