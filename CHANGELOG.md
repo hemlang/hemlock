@@ -5,6 +5,12 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **libwebsockets `lwsl_refcount_cx` data race under concurrent WebSocket service threads**: assign each `lws_context` a private `lws_log_cx_t` on libwebsockets >= 4.3 (in both the interpreter and compiled runtime) instead of sharing the process-wide default `log_cx`, eliminating non-atomic refcount races (`Assertion 'cx->refcount' failed`, SIGABRT) when `LWS_MAX_SMP == 1` across concurrent server/client `lws_service()` threads (notably observed on Linux ARM64 in `tests/stress/ws_concurrent_close.hml`).
+
 ## [2.20.0] - 2026-12-28
 
 ### Added
