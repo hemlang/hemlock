@@ -10,13 +10,14 @@
 
 #define HEMLOCK_VERSION_MAJOR 2
 #define HEMLOCK_VERSION_MINOR 20
-#define HEMLOCK_VERSION_PATCH 1
+#define HEMLOCK_VERSION_PATCH 2
 
-#define HEMLOCK_VERSION "2.20.1"
+#define HEMLOCK_VERSION "2.20.2"
 #define HEMLOCK_VERSION_STRING "Hemlock v" HEMLOCK_VERSION
 
 /*
  * Version history:
+ *   2.20.2 - Interpreter exception propagation fixes across sub-expressions, logical operators, and builtin arguments (#721); hemlockc fixes for import shadowing by locals/closures (#751), intra-module calls to function-valued module variables (#752), talloc() string-arg parity (#723), wrong-arity builtin diagnostics (#753), and pointer/memory docs corrections (#722).
  *   2.20.1 - Fix hemlockc top-level import resolution in block-scoped closure captures (#748); fix libwebsockets per-context log_cx race that aborted concurrent WebSocket service threads.
  *   2.20.0 - Performance release: per-thread lock-free slab allocator replacing global mutex-locked pools; SIMD SwissTable-backed HashMap/Set; JSON SIMD scanning, shared object shapes, O(N) pretty(); hemlockc --lto/--cpu/--asyncify flags; @overflow(wrap/checked) annotation; @budget(max_allocs=N) with alloc_count()/alloc_bytes() in @stdlib/debug; hemlockc loop range-check elimination.
  *   2.19.0 - Embedding API for running Hemlock inside a host program (include/hemlock_embed.h, make embed); WebSocket transport moved from 10ms polling to condvar wakeups with shared lws transport (RTT ~10ms -> ~40us) and concurrency/timeout fixes (#728); runtime UAF/leak fixes, socket send/close safety, apply() dispatch (#727); hemlockc codegen and compiler performance work (#729); compiled dynamic-call parameter type checks for buffer/array/ptr and module functions (#734); block-scoped closure capture fixes (#725); symlinked hem_modules packages load correctly (#726); f32 arithmetic precision (#718), kill() error parity (#692), macOS Homebrew include-path fallbacks; ch.send() ownership docs (#717).
