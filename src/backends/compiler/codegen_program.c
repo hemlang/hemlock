@@ -327,9 +327,11 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
 
         char *safe_var = codegen_sanitize_ident(var_name);
 
-        // Check if this is a module-level export
+        int is_local_cap = closure->captured_is_local && closure->captured_is_local[i];
+
+        // Check if this is a module-level export (unless shadowed by an enclosing local)
         int is_module_export = 0;
-        if (closure->source_module) {
+        if (!is_local_cap && closure->source_module) {
             ExportedSymbol *exp = module_find_export(closure->source_module, var_name);
             if (exp) {
                 is_module_export = 1;
@@ -340,8 +342,13 @@ void codegen_closure_impl(CodegenContext *ctx, ClosureInfo *closure) {
         }
 
         if (!is_module_export) {
-            // Check if this is an import from main file
-            ImportBinding *import = codegen_find_main_import(ctx, var_name);
+            // Check if this is an unshadowed import from main file or source module
+            ImportBinding *import = NULL;
+            if (!is_local_cap) {
+                import = closure->source_module
+                    ? module_find_import(closure->source_module, var_name)
+                    : codegen_find_main_import(ctx, var_name);
+            }
             if (import) {
                 // Use the module-prefixed imported symbol directly
                 codegen_writeln(ctx, "HmlValue %s = %s%s;", safe_var,

@@ -198,6 +198,7 @@ void codegen_free(CodegenContext *ctx) {
             }
             free(c->captured_vars);
             free(c->shared_env_indices);
+            free(c->captured_is_local);
             free(c);
             c = next;
         }
@@ -2135,6 +2136,7 @@ static int captured_var_is_bare_local(CodegenContext *ctx, const char *hml_name)
     // imports (which STMT_IMPORT registers in ctx->local_vars) are never seeded
     // into a block's _shared_env and must stay on their global/import path.
     if (!ctx->in_function) return 0;
+    if (ctx->current_closure && !codegen_is_local_shadowing_global(ctx, hml_name)) return 0;
     return codegen_is_local(ctx, hml_name) && !codegen_is_main_var(ctx, hml_name);
 }
 
@@ -2156,7 +2158,8 @@ int codegen_captured_var_env_index(CodegenContext *ctx, const char *hml_name) {
 
 // Returns the `_closure_env` index if reads/writes of `hml_name` inside the
 // current closure refer to one of its captured variables (and are not shadowed
-// by a parameter, catch/inline shadow, block-scoped local, body local, or import).
+// by a parameter, catch/inline shadow, block-scoped local, body local, or an
+// unshadowed import).
 int codegen_current_closure_env_index(CodegenContext *ctx, const char *hml_name) {
     if (!ctx->current_closure || ctx->current_closure->num_captured == 0) return -1;
     if (codegen_is_func_param(ctx, hml_name)) return -1;
@@ -2170,20 +2173,43 @@ int codegen_current_closure_env_index(CodegenContext *ctx, const char *hml_name)
         }
     }
     if (last_local >= ctx->locals_body_start) return -1;
-    // Check if shadowed by an imported symbol
-    if (ctx->current_module) {
-        if (module_find_import(ctx->current_module, hml_name)) return -1;
-    } else {
-        if (codegen_find_main_import(ctx, hml_name)) return -1;
-    }
     for (int i = 0; i < ctx->current_closure->num_captured; i++) {
         if (strcmp(ctx->current_closure->captured_vars[i], hml_name) == 0) {
+            int is_local_cap = ctx->current_closure->captured_is_local &&
+                               ctx->current_closure->captured_is_local[i];
+            // Unshadowed imports are read directly from their module-prefixed
+            // globals; captured locals/params that shadowed an import must come
+            // from `_closure_env`.
+            if (!is_local_cap) {
+                if (ctx->current_module) {
+                    if (module_find_import(ctx->current_module, hml_name)) return -1;
+                } else {
+                    if (codegen_find_main_import(ctx, hml_name)) return -1;
+                }
+            }
             return ctx->current_closure->shared_env_indices
                 ? ctx->current_closure->shared_env_indices[i]
                 : i;
         }
     }
     return -1;
+}
+
+int codegen_is_local_shadowing_global(CodegenContext *ctx, const char *name) {
+    if (ctx->current_scope && scope_is_defined(ctx->current_scope, name)) return 1;
+    if (codegen_is_shadow(ctx, name)) return 1;
+    if (codegen_is_func_param(ctx, name)) return 1;
+    if (ctx->in_function) {
+        int last = -1;
+        for (int i = 0; i < ctx->num_locals; i++) {
+            if (ctx->local_vars[i] && strcmp(ctx->local_vars[i], name) == 0) {
+                last = i;
+            }
+        }
+        if (last >= ctx->locals_body_start) return 1;
+    }
+    if (codegen_current_closure_env_index(ctx, name) >= 0) return 1;
+    return 0;
 }
 
 // ========== DEFER FRAME SUPPORT ==========
@@ -2770,26 +2796,36 @@ void funcgen_setup_shared_env(CodegenContext *ctx, Expr *func, ClosureInfo *clos
             if (is_parent[i]) continue;
             const char *var = ctx->shared_env_vars[i];
             int slot = idx_map[i];
-            // Imported symbols have no in-scope C local to seed from in a nested
-            // or inlined closure function: codegen_is_local can report true for
-            // an enclosing scope's binding, but that binding is not a C variable
-            // in this separately-emitted function. Seed from the module-prefixed
-            // global instead, which is always a valid reference.
-            ImportBinding *imp = ctx->current_module
-                ? module_find_import(ctx->current_module, var)
-                : codegen_find_main_import(ctx, var);
-            if (imp) {
-                char prefixed[CODEGEN_MANGLED_NAME_SIZE];
-                snprintf(prefixed, sizeof(prefixed), "%s%s",
-                         imp->module_prefix, imp->original_name);
-                codegen_writeln(ctx, "hml_closure_env_set(%s, %d, %s);",
-                              env_name, slot, prefixed);
-            } else if (codegen_is_local(ctx, var) && !codegen_is_main_var(ctx, var) &&
+            // Parameters and locally-captured variables in scope take
+            // precedence over top-level imports of the same name (#751).
+            if (codegen_is_local_shadowing_global(ctx, var) &&
                 !codegen_is_ref_param(ctx, var)) {
                 char *safe_var = codegen_sanitize_ident(var);
                 codegen_writeln(ctx, "hml_closure_env_set(%s, %d, %s);",
                               env_name, slot, safe_var);
                 free(safe_var);
+            } else {
+                // Imported symbols have no in-scope C local to seed from in a nested
+                // or inlined closure function: codegen_is_local can report true for
+                // an enclosing scope's binding, but that binding is not a C variable
+                // in this separately-emitted function. Seed from the module-prefixed
+                // global instead, which is always a valid reference.
+                ImportBinding *imp = ctx->current_module
+                    ? module_find_import(ctx->current_module, var)
+                    : codegen_find_main_import(ctx, var);
+                if (imp) {
+                    char prefixed[CODEGEN_MANGLED_NAME_SIZE];
+                    snprintf(prefixed, sizeof(prefixed), "%s%s",
+                             imp->module_prefix, imp->original_name);
+                    codegen_writeln(ctx, "hml_closure_env_set(%s, %d, %s);",
+                                  env_name, slot, prefixed);
+                } else if (codegen_is_local(ctx, var) && !codegen_is_main_var(ctx, var) &&
+                    !codegen_is_ref_param(ctx, var)) {
+                    char *safe_var = codegen_sanitize_ident(var);
+                    codegen_writeln(ctx, "hml_closure_env_set(%s, %d, %s);",
+                                  env_name, slot, safe_var);
+                    free(safe_var);
+                }
             }
         }
         free(is_parent);

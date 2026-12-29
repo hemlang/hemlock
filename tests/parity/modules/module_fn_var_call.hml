@@ -1,0 +1,22 @@
+// Regression test for #752: calling a module-level variable holding a function
+// inside an imported module must work on both interpreter and hemlockc.
+
+import {
+    set_private,
+    set_exported,
+    call_private,
+    call_exported
+} from "./module_fn_var_lib.hml";
+
+print(call_private(5));
+print(call_exported(5));
+
+let bias = 10;
+set_private(fn(x) { return x * 2 + bias; });
+set_exported(fn(x) { return x * 3 + bias; });
+
+print(call_private(5));
+print(call_exported(5));
+
+set_private(fn(x) { return x + 100; });
+print(call_private(7));

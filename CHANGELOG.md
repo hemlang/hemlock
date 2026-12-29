@@ -5,6 +5,13 @@ All notable changes to Hemlock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`hemlockc` locals, parameters, blocks, catch clauses, and closures shadowing an imported symbol** (#751): track genuine local bindings via `codegen_is_local_shadowing_global()` and per-capture `ClosureInfo.captured_is_local`, so reads, writes, calls, shared-env seeding, and closure captures resolve to the local binding rather than the shadowed import while keeping unshadowed imports on their module-prefixed globals.
+- **`hemlockc` calling a module-level variable holding a function inside an imported module** (#752): route intra-module calls to private or exported non-function module-level bindings through `hml_call_function` instead of emitting a nonexistent direct `_modN_fn_<name>` C call.
+
 ## [2.20.1] - 2026-12-28
 
 ### Fixed
