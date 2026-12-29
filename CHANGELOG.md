@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`hemlockc` imported symbols read as `null` in top-level blocks with block-scoped closure captures** (#748): exclude top-level non-block variables (including `STMT_IMPORT` bindings registered in `ctx->local_vars`) from `captured_var_is_bare_local()` in `src/backends/compiler/codegen.c`, and register `for-in` loop variables in the pushed loop-body scope in `src/backends/compiler/codegen_stmt.c`, so reads of imported symbols after a block-local closure capture resolve to their module-prefixed symbol rather than an uninitialized `_shared_env` slot.
 - **libwebsockets `lwsl_refcount_cx` data race under concurrent WebSocket service threads**: assign each `lws_context` a private `lws_log_cx_t` on libwebsockets >= 4.3 (in both the interpreter and compiled runtime) instead of sharing the process-wide default `log_cx`, eliminating non-atomic refcount races (`Assertion 'cx->refcount' failed`, SIGABRT) when `LWS_MAX_SMP == 1` across concurrent server/client `lws_service()` threads (notably observed on Linux ARM64 in `tests/stress/ws_concurrent_close.hml`).
 
 ## [2.20.0] - 2026-12-28

@@ -2126,9 +2126,11 @@ void codegen_stmt(CodegenContext *ctx, Stmt *stmt) {
             codegen_push_loop_body(ctx);
             int iteration_start = ctx->num_locals;
             if (stmt->as.for_in.key_var) {
+                scope_add_var(ctx->current_scope, stmt->as.for_in.key_var);
                 codegen_bind_block_capture(ctx, stmt->as.for_in.key_var);
                 codegen_sync_captured_var(ctx, stmt->as.for_in.key_var, safe_key_var);
             }
+            scope_add_var(ctx->current_scope, stmt->as.for_in.value_var);
             codegen_bind_block_capture(ctx, stmt->as.for_in.value_var);
             codegen_sync_captured_var(ctx, stmt->as.for_in.value_var, safe_value_var);
 
