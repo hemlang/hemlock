@@ -1,0 +1,52 @@
+// Regression test for #748: imported symbols must not be read from an
+// uninitialized block _shared_env slot in top-level blocks/loops with
+// block-scoped closure captures.
+
+import { abs, max } from "@stdlib/math";
+
+// 1. Top-level try block: earlier closure uses import, later block-local is captured
+try {
+    let f1 = fn() { return abs(-5); };
+    let x = 1;
+    let f2 = fn() { return x; };
+    x = 2;
+    print("try: " + (f1() + f2() + abs(-3)));
+} catch (e) {
+    print("ERR: " + e);
+}
+
+// 2. Top-level plain block: same closure uses import and block-local
+{
+    let x = 10;
+    let f = fn() { return max(x, abs(-20)); };
+    x = 25;
+    print("block: " + f() + " " + abs(-4) + " " + max(1, 2));
+}
+
+// 3. Nested top-level blocks: outer and inner captures plus imports
+{
+    let a = 3;
+    {
+        let b = 4;
+        let f = fn() { return a + b + abs(-5); };
+        a = 10;
+        b = 20;
+        print("nested: " + f() + " " + abs(-2));
+    }
+    print("outer: " + a + " " + max(a, 5));
+}
+
+// 4. Top-level for loop with closure capturing loop counter and import
+let for_fns = [];
+for (let i = 0; i < 3; i++) {
+    for_fns.push(fn() { return abs(-i); });
+}
+print("for: " + for_fns[0]() + "," + for_fns[1]() + "," + for_fns[2]() + "," + abs(-9));
+
+// 5. Top-level for-in loop with closure capturing loop variable and import
+let items = [-1, -2, -3];
+let forin_fns = [];
+for (let v in items) {
+    forin_fns.push(fn() { return abs(v); });
+}
+print("forin: " + forin_fns[0]() + "," + forin_fns[1]() + "," + forin_fns[2]() + "," + abs(-8));

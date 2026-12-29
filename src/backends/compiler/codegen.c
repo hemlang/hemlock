@@ -2130,6 +2130,11 @@ static int captured_var_is_bare_local(CodegenContext *ctx, const char *hml_name)
     if (codegen_is_ref_param(ctx, hml_name)) return 0;
     if (codegen_is_shadow(ctx, hml_name)) return 0;
     if (ctx->current_scope && scope_is_defined(ctx->current_scope, hml_name)) return 1;
+    // At top level (!ctx->in_function), only variables declared inside a lexical
+    // block or loop live in a block's _shared_env. Top-level variables and
+    // imports (which STMT_IMPORT registers in ctx->local_vars) are never seeded
+    // into a block's _shared_env and must stay on their global/import path.
+    if (!ctx->in_function) return 0;
     return codegen_is_local(ctx, hml_name) && !codegen_is_main_var(ctx, hml_name);
 }
 
