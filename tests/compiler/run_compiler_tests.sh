@@ -81,6 +81,46 @@ fi
 rm -rf "$TMPDIR_CHECK_DIR"
 echo ""
 
+echo -e "${BLUE}Checking wrong-arity builtin diagnostics...${NC}"
+ARITY_DIR=$(mktemp -d)
+cat > "$ARITY_DIR/ptr_offset_arity.hml" << 'EOF'
+let p = alloc(8);
+let q = ptr_offset(p, 4);
+free(p);
+EOF
+cat > "$ARITY_DIR/ptr_write_arity.hml" << 'EOF'
+let p = alloc(8);
+ptr_write_i32(p, 0, 42);
+free(p);
+EOF
+cat > "$ARITY_DIR/alloc_arity.hml" << 'EOF'
+let p = alloc();
+EOF
+
+check_arity_diag() {
+    local name="$1"
+    local src="$2"
+    local expected_msg="$3"
+    local err_log="$ARITY_DIR/${name}.err"
+    if ./hemlockc "$src" -c --emit-c "$ARITY_DIR/${name}.c" > "$err_log" 2>&1; then
+        echo -e "${RED}✗${NC} $name (expected compile error, but succeeded)"
+        ((FAIL_COUNT++))
+    elif grep -Fq "$expected_msg" "$err_log" && ! grep -Fq "undefined function" "$err_log"; then
+        echo -e "${GREEN}✓${NC} $name ($expected_msg)"
+        ((PASS_COUNT++))
+    else
+        echo -e "${RED}✗${NC} $name (unexpected diagnostic)"
+        cat "$err_log"
+        ((FAIL_COUNT++))
+    fi
+}
+
+check_arity_diag "ptr_offset_arity" "$ARITY_DIR/ptr_offset_arity.hml" "ptr_offset() expects 3 arguments, got 2"
+check_arity_diag "ptr_write_arity" "$ARITY_DIR/ptr_write_arity.hml" "ptr_write_i32() expects 2 arguments, got 3"
+check_arity_diag "alloc_arity" "$ARITY_DIR/alloc_arity.hml" "alloc() expects 1 argument, got 0"
+rm -rf "$ARITY_DIR"
+echo ""
+
 # Find all test files with .expected files
 for test_file in "$TEST_DIR"/*.hml; do
     if [ ! -f "$test_file" ]; then

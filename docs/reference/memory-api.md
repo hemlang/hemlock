@@ -396,7 +396,7 @@ let buf = buffer(16);
 
 // Write directly to a buffer (no need to extract ptr first)
 ptr_write_i32(buf, 42);
-ptr_write_f64(ptr_offset(buffer_ptr(buf), 4), 3.14);
+ptr_write_f64(ptr_offset(buffer_ptr(buf), 1, 8), 3.14);
 
 // Read directly from a buffer
 let val = ptr_read_i32(buf);      // 42

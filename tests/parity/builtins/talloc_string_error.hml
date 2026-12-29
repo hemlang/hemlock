@@ -1,0 +1,28 @@
+// Parity test for #723: talloc() requires a type identifier, not a string or value.
+
+let p = talloc(i32, 4);
+ptr_write_i32(p, 42);
+print(ptr_read_i32(p));
+free(p);
+
+try {
+    let bad = talloc("i32", 4);
+    print("unexpected: " + typeof(bad));
+} catch (e) {
+    print("string: " + (e.contains("talloc() first argument must be a type") ? "ok" : e));
+}
+
+try {
+    let bad2 = talloc(123, 4);
+    print("unexpected2: " + typeof(bad2));
+} catch (e) {
+    print("int: " + (e.contains("talloc() first argument must be a type") ? "ok" : e));
+}
+
+let s = "i32";
+try {
+    let bad3 = talloc(s, 4);
+    print("unexpected3: " + typeof(bad3));
+} catch (e) {
+    print("var: " + (e.contains("talloc() first argument must be a type") ? "ok" : e));
+}

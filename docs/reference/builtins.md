@@ -135,7 +135,7 @@ These are global because they're low-level primitives used with `alloc`/`free`.
 
 | Function | Description |
 |----------|-------------|
-| `ptr_offset(ptr, bytes)` | Offset a pointer by bytes |
+| `ptr_offset(ptr, index, element_size)` | Offset a pointer by `index * element_size` bytes |
 | `ptr_null()` | Get a null pointer |
 | `ptr_to_buffer(ptr, size)` | Wrap a pointer in a bounds-checked buffer |
 | `buffer_ptr(buffer)` | Get the raw pointer from a buffer |
@@ -162,7 +162,7 @@ All `ptr_read_*`, `ptr_write_*`, and `ptr_deref_*` functions accept both `ptr` a
 let p = alloc(8);
 ptr_write_i32(p, 42);
 let val = ptr_read_i32(p);  // 42
-let p2 = ptr_offset(p, 4);
+let p2 = ptr_offset(p, 1, 4);
 ptr_write_i32(p2, 99);
 free(p);
 
